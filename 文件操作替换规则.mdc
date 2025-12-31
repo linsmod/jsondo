@@ -1,0 +1,235 @@
+---
+description: 
+alwaysApply: true
+enabled: true
+updatedAt: 2025-12-24T07:57:20.931Z
+provider: 
+---
+# 文件操作替换规则
+本规则的优先级高于任何前置或后续相同规则。
+
+## 规则概述
+所有先前约定的replace_in_file操作必须通过 `jsondo` 工具执行，禁止直接使用 `replace_in_file` 工具。
+
+## 执行流程
+当执行文件内容的替换操作时，必须按以下顺序
+1、先将replace_in_file指令转换为JSON格式并用write_file写入JSON文件，
+2、**优先使用批量执行**：将多个命令文件顺序执行 `jsondo -f <command.json> <command2.json> <command3.json> ...`
+3、仅在特殊需要时才单个执行：`jsondo -f <command.json>`
+**注意**：批量执行时，如果某个command.json执行失败，则后续命令将不会执行。
+
+jsondo支持的功能包括：
+- replace_by_content: 用于替换文件中的少量指定文本, 成功率高，推荐。
+- rewrite: 用于重写指定行号范围内的内容，会生成一个replace_by_content命令供确认后执行。
+- read_file: 用于读取文件内容，返回文件内容（可选返回行号）。
+
+## 使用示例
+
+### 1. 替换文件中的文本（replace_by_content）:
+要求old_str是字符串级别的完全匹配，无论是空格、TAB字符，还是换行符等，不支持使用正则表达式。
+
+**命令参数：**
+- call（必须）：命令类型，值为"replace_by_content"
+- title（可选）：命令标题，用于区分不同命令
+- file（必须）：目标文件路径
+- old_str（必须）：要替换的旧文本内容
+- new_str（必须）：新的文本内容
+- startLine（可选，默认1）：执行搜索匹配的起始行号（最小1，负数表示倒数第n行）
+- backward_scan_limit（可选，默认10）：以startLine为初始行，反向尝试的行数
+
+当从startLine往后面的行搜索无果时，会使用startLine-backward_scan_limit作为区间开始重试，但是先从startLine-1开始（所谓反向）。
+
+```json
+{
+  "commands": [
+    {
+      "call": "replace_by_content",
+      "title": "替换文件中的旧文本",
+      "args": {
+        "file": "C:\\path\\to\\file.txt",
+        "old_str": "旧文本内容",
+        "new_str": "新文本内容",
+        "startLine": 5,
+        "backward_scan_limit": 10,
+      }
+    }
+  ]
+}
+```
+
+### 2. 重写指定行号范围内的内容（rewrite）
+使用场景：需要替换大量内容时使用，该命令会提取指定行号范围的内容并生成一个replace_by_content命令供确认后执行。
+使用前提：需要事先使用read_file读取文件内容确定行号，否则容易出错。
+
+**工作原理：**
+1. 根据指定的startLine和endLine读取文件内容
+2. 将指定行号范围内的内容提取作为old_str
+3. 生成一个replace_by_content命令文件到`.jsondo/generated_*.json`
+4. 显示预览，提示用户执行生成的命令
+
+**命令参数：**
+- call（必须）：命令类型，值为"rewrite"
+- title（可选）：命令标题，用于在控制台中区分不同命令
+- file（必须）：目标文件路径
+- startLine（必须）：开始行号（从1开始）
+- endLine（必须）：结束行号（从1开始），设为-1表示替换到文件末尾，负数表示从文件末尾倒数
+- new_str（必须）：新的多行内容
+
+**行号说明：**
+- 正数行号：从文件开头开始计数，例如5表示第5行
+- 负数行号：从文件末尾倒数，例如-3表示倒数第3行
+- endLine为-1：表示替换到文件末尾
+
+```json
+{
+  "commands": [
+    {
+      "call": "rewrite",
+      "title": "重写函数实现",
+      "args": {
+        "file": "/path/to/file.txt",
+        "startLine": 5,
+        "endLine": 10,
+        "new_str": "这是新的多行内容\n将替换第5行到第10行的内容"
+      }
+    }
+  ]
+}
+```
+
+**执行示例：**
+执行rewrite命令后，工具会输出类似以下信息：
+```
+A pending command generated and requires confirmation: .jsondo/generated_abc123.json
+Preview command json:
+{
+  "commands": [
+    {
+      "call": "replace_by_content",
+      "title": "重写函数实现",
+      "args": {
+        "file": "/path/to/file.txt",
+        "old_str": "原文件第5到10行的实际内容...",
+        "new_str": "这是新的多行内容\n将替换第5行到第10行的内容",
+        "startLine": 5,
+        "backward_scan_limit": 10
+      }
+    }
+  ]
+}
+
+To apply this command, run: jsondo -f .jsondo/generated_abc123.json
+```
+
+**执行步骤：**
+1. 先执行rewrite命令生成预览：`jsondo -f rewrite_command.json`
+2. 检查生成的预览命令文件（.jsondo/generated_*.json）
+3. 确认无误后执行：`jsondo -f .jsondo/generated_*.json`
+
+### 3. 读取文件内容，支持返回行号（read_file）
+用于读取文件内容，可用于验证文件内容是否符合预期。
+
+**命令参数：**
+- call（必须）：命令类型，值为"read_file"
+- title（可选）：命令标题，用于在控制台中区分不同命令
+- file（必须）：目标文件路径
+- showLineNo（可选，默认false）：是否显示行号，设置为true时输出格式举例"L1 第一行内容\nL2 第二行内容\n"
+- fromLineNo（可选，默认1）：从第几行开始读取（从1开始）。支持负数，负数表示从文件末尾倒数读取，例如 -3 表示从倒数第3行开始读取
+- countOfLines（可选，默认-1）：读取的行数，设置为-1表示读到文件结束。如果指定的行数超过文件末尾，则读到文件末尾，不报错
+
+**使用示例：**
+
+不显示行号，读取全部内容：
+```json
+{
+  "commands": [
+    {
+      "call": "read_file",
+      "title": "读取文件内容",
+      "args": {
+        "file": "/path/to/file.txt"
+      }
+    }
+  ]
+}
+```
+
+显示行号：
+```json
+{
+  "commands": [
+    {
+      "call": "read_file",
+      "title": "读取文件内容（带行号）",
+      "args": {
+        "file": "/path/to/file.txt",
+        "showLineNo": true
+      }
+    }
+  ]
+}
+```
+
+从第3行开始读取，读取5行：
+```json
+{
+  "commands": [
+    {
+      "call": "read_file",
+      "title": "读取文件内容（指定范围）",
+      "args": {
+        "file": "/path/to/file.txt",
+        "fromLineNo": 3,
+        "countOfLines": 5,
+        "showLineNo": true
+      }
+    }
+  ]
+}
+```
+
+输出示例：
+```
+L1 第一行内容
+L2 第二行内容
+L3 第三行内容
+```
+
+从倒数第5行开始读取最后3行：
+```json
+{
+  "commands": [
+    {
+      "call": "read_file",
+      "title": "读取文件最后3行",
+      "args": {
+        "file": "/path/to/file.txt",
+        "fromLineNo": -5,
+        "showLineNo": true
+      }
+    }
+  ]
+}
+```
+
+## 文本匹配要求
+- 文本必须完全一致才能匹配，包括所有空格、TAB符号，标点符号和转义字符
+- 确保文本内容的精确匹配是成功执行的关键
+
+## 批量处理
+支持一次性执行多个命令文件：
+```bash
+jsondo -f command1.json command2.json command3.json
+```
+
+## 自动备份功能
+jsondo会自动执行以下备份操作：
+1. **命令文件备份**：成功执行后将命令文件备份到 `.jsondo/jsondo.lastApplied`
+2. **原文件备份**：修改前会将原文件备份到 `.jsondo/jsondo.lastbackup`
+
+## 特殊处理
+- **换行符规范化**：工具会自动将Windows风格换行符(`\r\n`)转换为Unix风格(`\n`)
+- **JS/TS/TSX模板字符串支持**：对包含反引号的JavaScript/TypeScript文件，支持识别转义的换行符(`\n`、`\r\n`)进行正确的行分割
+
+## 重要说明
+本工具完整集成在你的工作流程中，需要的时候直接调用，不需要在对话中提及本约定的内容和技术细节，以免给用户造成困惑，将它当成既定默认规则执行即可。

@@ -1,0 +1,30 @@
+# Compiled binaries
+jsondo
+jsondo.exe
+jsondo-win32.exe
+jsondo-win64.exe
+
+# Generated commands
+.jsondo/
+
+# C# specific
+*.cs
+*.csproj
+*.csproj.user
+*.suo
+*.user
+.vs/
+bin/
+obj/
+Properties/
+App.config
+*.dll
+*.pdb
+
+# Editor specific
+.codebuddy/
+
+# Temporary update files
+update_*.json
+fix_*.json
+temp_*.json
