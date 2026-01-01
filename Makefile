@@ -9,6 +9,12 @@ SRC = jsondo.c
 CJSON_SRC = cJSON/cJSON.c
 CJSON_HDR = cJSON/cJSON.h
 
+# 测试相关变量
+TEST_DIR = test
+TEST_SRC = $(TEST_DIR)/test_jsondo.c
+TEST_TARGET = $(TEST_DIR)/test_runner
+TEST_CFLAGS = -I./cJSON -I./$(TEST_DIR) -Wall -O2
+
 # 检测操作系统
 ifeq ($(OS),Windows_NT)
     # Windows 环境
@@ -42,6 +48,16 @@ endif
 # 默认目标
 all: $(TARGET_FULL)
 
+# 构建测试
+test: $(TEST_TARGET)
+	@echo "Running tests..."
+	@$(TEST_TARGET)
+
+# 构建测试可执行文件
+$(TEST_TARGET): $(SRC) $(CJSON_SRC) $(CJSON_HDR) $(TEST_DIR)/test_framework.h $(TEST_SRC)
+	$(CC) $(TEST_CFLAGS) -DJSONDO_NO_MAIN -o $(TEST_TARGET) $(CJSON_SRC) $(TEST_SRC) $(LDFLAGS)
+	@echo "Test build complete: $(TEST_TARGET)"
+
 # 交叉编译 Windows 64位版本
 windows64:
 	$(MAKE) CROSS_COMPILE=1
@@ -63,9 +79,14 @@ clean:
 ifeq ($(OS),Windows_NT)
 	-$(RM) $(TARGET_FULL) 2>nul
 	-$(RM) cJSON\*.o 2>nul
+	-$(RM) $(TEST_DIR)\test_runner.exe 2>nul
+	-$(RM) test_data\*.* 2>nul
+	-rmdir test_data 2>nul
 else
 	-$(RM) $(TARGET_FULL)
 	-$(RM) cJSON/*.o
+	-$(RM) $(TEST_TARGET)
+	-$(RM) -rf test_data
 endif
 	@echo "Clean complete"
 
@@ -100,6 +121,7 @@ endif
 help:
 	@echo "Available targets:"
 	@echo "  all        - Build jsondo program (default)"
+	@echo "  test       - Build and run unit tests"
 	@echo "  windows    - Cross-compile Windows 64-bit version (from Linux)"
 	@echo "  windows64  - Cross-compile Windows 64-bit version"
 	@echo "  windows32  - Cross-compile Windows 32-bit version"
@@ -110,6 +132,7 @@ help:
 	@echo ""
 	@echo "Examples:"
 	@echo "  make              - Build program for current platform"
+	@echo "  make test         - Build and run unit tests"
 	@echo "  make windows      - Cross-compile Windows version from Linux"
 	@echo "  make windows64    - Cross-compile Windows 64-bit version"
 	@echo "  make windows32    - Cross-compile Windows 32-bit version"
@@ -136,4 +159,4 @@ else
 endif
 
 # 伪目标
-.PHONY: all clean install uninstall help
+.PHONY: all test clean install uninstall help

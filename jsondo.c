@@ -2,7 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
-
+#include <stdbool.h>
 #ifdef _WIN32
 #include <direct.h>
 #include <io.h>
@@ -70,14 +70,10 @@ void print_help();
 int parse_json_file(const char* filename, Command commands[], int* command_count);
 int eval_command(const char* json_content, const char* command_file);
 int execute_replace_by_content(cJSON* args_json);
-int execute_replace_by_range(cJSON* args_json);
 int execute_rewrite(cJSON* args_json, const char* title);
 int execute_read_file(cJSON* args_json);
 int replace_by_content(const char* file_path, const char* old_str, int start_line_no, const char* new_str,
                       int backward_scan_limit);
-int replace_by_range(const char* file_path, int start_line_no, int end_line_no, const char* new_str,
-                     const char* start_line_str, const char* end_line_str,
-                     int backward_scan_limit, int forward_scan_limit);
 void delete_command_file(const char* command_file, int command_count);
 int copy_file(const char* src_path, const char* dst_path);
 char* trim(char* str);
@@ -88,14 +84,14 @@ int file_exists(const char* filename);
 int index_to_line(const char* str, int index);
 int find_first_line(char* lines[], int line_count, int start_index, const char* search);
 int find_last_line(char* lines[], int line_count, int start_index, const char* search);
-int is_line_text_equal(const char* line1, const char* line2, int line_number);
+bool is_line_text_equal(const char* line1, const char* line2, int line_number);
 int replace_line_by_line(const char* file_path, char* file_lines[], int line_count,
                          int start_line_no, char* search_lines[], int search_count,
                          char* insert_lines[], int insert_count,
                          int backward_scan_limit);
 char** split_lines(const char* str, int* count);
 char** split_special_multiline(const char* file_path, const char* text, int* count);
-int is_multi_lines_equal(char* lines[], int line_count, int start_index, const char* comparing_str);
+bool is_multi_lines_equal(char* lines[], int line_count, int start_index, const char* comparing_str);
 int locate_multi_lines_forward(char* search_lines[], int search_count, 
                                char* source_lines[], int source_count, 
                                int source_start, int forward);
@@ -107,16 +103,17 @@ char* get_file_extension(const char* file_path);
 int is_special_extension(const char* ext);
 
 // 主函数
+#ifndef JSONDO_NO_MAIN
 int main(int argc, char* argv[]) {
     // 创建目录
     MKDIR(".jsondo");
-    
+
     // 显示帮助信息
     if (argc == 1 || strcmp(argv[1], "/help") == 0 || strcmp(argv[1], "-h") == 0) {
         print_help();
         return 0;
     }
-    
+
     // 解析 -f 参数并执行命令文件
     if (argc >= 3 && strcmp(argv[1], "-f") == 0) {
         int all_success = 1;
@@ -152,11 +149,12 @@ int main(int argc, char* argv[]) {
         return all_success ? 0 : 1;
     } else {
         printf("Invalid arguments. Use -f <command_file> to specify the command file.\n");
-        return 1;
+        return ERROR();
     }
-    
+
     return 0;
 }
+#endif // JSONDO_NO_MAIN
 
 // 打印帮助信息
 void print_help() {
@@ -169,41 +167,37 @@ int eval_command(const char* json_content, const char* command_file) {
     cJSON* root = cJSON_Parse(json_content);
     if (root == NULL) {
         printf("Invalid JSON format\n");
-        return 1;
+        return ERROR();
     }
     
     cJSON* commands_array = cJSON_GetObjectItem(root, "commands");
     if (commands_array == NULL || !cJSON_IsArray(commands_array)) {
         printf("Invalid JSON format: missing 'commands' array\n");
         cJSON_Delete(root);
-        return 1;
+        return ERROR();
     }
     
-    int success = 1;
     int command_count = cJSON_GetArraySize(commands_array);
     
     for (int i = 0; i < command_count; i++) {
         cJSON* command = cJSON_GetArrayItem(commands_array, i);
         if (command == NULL || !cJSON_IsObject(command)) {
             printf("Invalid command at index %d\n", i);
-            success = 0;
-            break;
+            return ERROR();
         }
         
         cJSON* call_item = cJSON_GetObjectItem(command, "call");
         if (call_item == NULL || !cJSON_IsString(call_item)) {
             printf("Invalid JSON format: missing or invalid 'call' property\n");
-            success = 0;
-            break;
+            return ERROR();
         }
         
-        const char* tool_name = call_item->valuestring;
+        const char* command_name = call_item->valuestring;
         
         cJSON* args_item = cJSON_GetObjectItem(command, "args");
         if (args_item == NULL || !cJSON_IsObject(args_item)) {
             printf("Invalid JSON format: missing or invalid 'args' object\n");
-            success = 0;
-            break;
+            return ERROR();
         }
 
         // 获取可选的title字段
@@ -216,64 +210,77 @@ int eval_command(const char* json_content, const char* command_file) {
         }
 
         // 根据工具名称执行相应的操作（支持大小写不敏感）
-        int operation_success = 0;
+        int ret = 0;
         char lower_tool_name[64] = {0};
-        for (int j = 0; tool_name[j] && j < 63; j++) {
-            lower_tool_name[j] = tolower(tool_name[j]);
+        for (int j = 0; command_name[j] && j < 63; j++) {
+            lower_tool_name[j] = tolower(command_name[j]);
         }
 
         if (strcmp(lower_tool_name, "replace_by_content") == 0) {
-            operation_success = execute_replace_by_content(args_item);
-        } else if (strcmp(lower_tool_name, "replace_by_range") == 0) {
-            operation_success = execute_replace_by_range(args_item);
+            ret = execute_replace_by_content(args_item);
         }else if (strcmp(lower_tool_name, "rewrite") == 0) {
-            operation_success = execute_rewrite(args_item, title);
+            ret = execute_rewrite(args_item, title);
         } else if (strcmp(lower_tool_name, "read_file") == 0) {
-            operation_success = execute_read_file(args_item);
+            ret = execute_read_file(args_item);
         } else {
-            printf("Unsupported tool: %s\n", tool_name);
-            operation_success = 0;
+            printf("Invalid command specified: %s\n", command_name);
+            ret = 0;
         }
         
-        if (!operation_success) {
-            success = 0;
-            break;
+        if (ret!=0) {
+             return ret;
         }
     }
     
     cJSON_Delete(root);
     
     // 只有在所有操作都成功时才删除命令文件
-    if (success) {
-        char backup_path[MAX_PATH_LEN];
-        snprintf(backup_path, sizeof(backup_path), ".jsondo/jsondo.lastApplied");
-        
-        // 复制命令文件到备份位置
-        copy_file(command_file, backup_path);
-        
-        delete_command_file(command_file, command_count);
-    }
+    char backup_path[MAX_PATH_LEN];
+    snprintf(backup_path, sizeof(backup_path), ".jsondo/jsondo.lastApplied");
     
-    return success ? 0 : 1;
+    // 复制命令文件到备份位置
+    copy_file(command_file, backup_path);
+    
+    delete_command_file(command_file, command_count);
+    return 0;
 }
 
 // 删除命令文件
 void delete_command_file(const char* command_file,int command_count) {
     if (file_exists(command_file)) {
         remove(command_file);
-        printf("  Applied %d commands from %s[deleted].\n", command_count, command_file);
+        printf("  Executed %d commands from %s[deleted].\n", command_count, command_file);
     }
 }
 
 // 复制文件（Linux兼容）
 int copy_file(const char* src_path, const char* dst_path) {
     FILE* src = fopen(src_path, "rb");
-    if (src == NULL) return 0;
+    if (src == NULL) return ERROR();
+
+    // 创建目标目录（如果不存在）
+    char dst_dir[MAX_PATH_LEN];
+    strncpy(dst_dir, dst_path, sizeof(dst_dir) - 1);
+    dst_dir[sizeof(dst_dir) - 1] = '\0';
+
+    // 查找最后一个路径分隔符
+    char* last_slash = strrchr(dst_dir, '/');
+#ifdef _WIN32
+    char* last_backslash = strrchr(dst_dir, '\\');
+    if (last_backslash != NULL && (last_slash == NULL || last_backslash > last_slash)) {
+        last_slash = last_backslash;
+    }
+#endif
+
+    if (last_slash != NULL) {
+        *last_slash = '\0';
+        MKDIR(dst_dir);
+    }
 
     FILE* dst = fopen(dst_path, "wb");
     if (dst == NULL) {
         fclose(src);
-        return 0;
+        return ERROR();
     }
 
     char buffer[4096];
@@ -284,7 +291,7 @@ int copy_file(const char* src_path, const char* dst_path) {
 
     fclose(src);
     fclose(dst);
-    return 1;
+    return 0;
 }
 
 // 执行文件替换操作
@@ -294,24 +301,25 @@ int execute_replace_by_content(cJSON* args_json) {
     cJSON* file_item = cJSON_GetObjectItem(args_json, "file");
     if (file_item == NULL || !cJSON_IsString(file_item)) {
         printf("Missing or invalid file parameter\n");
-        return 0;
+        return ERROR();
     }
     char* temp_file = strdup(file_item->valuestring);
     char* file_trimmed = trim(temp_file);
     strncpy(args.file, file_trimmed, sizeof(args.file) - 1);
+    args.file[sizeof(args.file) - 1] = '\0'; // 需要添加
     free(temp_file);
 
     cJSON* old_str_item = cJSON_GetObjectItem(args_json, "old_str");
-    if (old_str_item == NULL || !cJSON_IsString(old_str_item)) {
+    if (old_str_item == NULL || !cJSON_IsString(old_str_item) || strlen(old_str_item->valuestring) == 0){
         printf("Missing or invalid old_str parameter\n");
-        return 0;
+        return ERROR();
     }
     strncpy(args.old_str, old_str_item->valuestring, sizeof(args.old_str) - 1);
 
     cJSON* new_str_item = cJSON_GetObjectItem(args_json, "new_str");
     if (new_str_item == NULL || !cJSON_IsString(new_str_item)) {
         printf("Missing or invalid new_str parameter\n");
-        return 0;
+        return ERROR();
     }
     strncpy(args.new_str, new_str_item->valuestring, sizeof(args.new_str) - 1);
 
@@ -331,74 +339,6 @@ int execute_replace_by_content(cJSON* args_json) {
                              args.backward_scan_limit);
 }
 
-// 执行按行替换文件操作
-int execute_replace_by_range(cJSON* args_json) {
-    ReplaceByLinesArgs args = {0};
-
-    cJSON* file_item = cJSON_GetObjectItem(args_json, "file");
-    if (file_item == NULL || !cJSON_IsString(file_item)) {
-        printf("Missing or invalid file parameter\n");
-        return 0;
-    }
-    char* temp_file = strdup(file_item->valuestring);
-    char* file_trimmed = trim(temp_file);
-    strncpy(args.file, file_trimmed, sizeof(args.file) - 1);
-    free(temp_file);
-
-    cJSON* start_line_item = cJSON_GetObjectItem(args_json, "startLine");
-    if (start_line_item == NULL || !cJSON_IsNumber(start_line_item)) {
-        printf("Missing or invalid startLine parameter\n");
-        return 0;
-    }
-    args.startLine = start_line_item->valueint;
-
-    cJSON* end_line_item = cJSON_GetObjectItem(args_json, "endLine");
-    if (end_line_item == NULL || !cJSON_IsNumber(end_line_item)) {
-        printf("Missing or invalid endLine parameter\n");
-        return 0;
-    }
-    args.endLine = end_line_item->valueint;
-
-    cJSON* new_str_item = cJSON_GetObjectItem(args_json, "new_str");
-    if (new_str_item == NULL || !cJSON_IsString(new_str_item)) {
-        printf("Missing or invalid new_str parameter\n");
-        return 0;
-    }
-    char* temp_new_str = strdup(new_str_item->valuestring);
-    char* new_str_trimmed = trim(temp_new_str);
-    strncpy(args.new_str, new_str_trimmed, sizeof(args.new_str) - 1);
-    free(temp_new_str);
-
-    cJSON* start_line_str_item = cJSON_GetObjectItem(args_json, "startLine_str");
-    if (start_line_str_item == NULL || !cJSON_IsString(start_line_str_item)) {
-        printf("Missing or invalid startLine_str parameter\n");
-        return 0;
-    }
-    strncpy(args.startLine_str, start_line_str_item->valuestring, sizeof(args.startLine_str) - 1);
-
-    cJSON* end_line_str_item = cJSON_GetObjectItem(args_json, "endLine_str");
-    if (end_line_str_item == NULL || !cJSON_IsString(end_line_str_item)) {
-        printf("Missing or invalid endLine_str parameter\n");
-        return 0;
-    }
-    strncpy(args.endLine_str, end_line_str_item->valuestring, sizeof(args.endLine_str) - 1);
-
-    args.backward_scan_limit = 10;
-    cJSON* backward_item = cJSON_GetObjectItem(args_json, "backward_scan_limit");
-    if (backward_item != NULL && cJSON_IsNumber(backward_item)) {
-        args.backward_scan_limit = backward_item->valueint;
-    }
-
-    args.forward_scan_limit = 15;
-    cJSON* forward_item = cJSON_GetObjectItem(args_json, "forward_scan_limit");
-    if (forward_item != NULL && cJSON_IsNumber(forward_item)) {
-        args.forward_scan_limit = forward_item->valueint;
-    }
-
-    return replace_by_range(args.file, args.startLine, args.endLine, args.new_str,
-                           args.startLine_str, args.endLine_str,
-                           args.backward_scan_limit, args.forward_scan_limit);
-}
 char* generate_random_str_with_prefix(const char* prefix, int rand_len) {
     if (!prefix || rand_len < 0) return NULL;
 
@@ -478,6 +418,12 @@ int execute_rewrite(cJSON* args_json, const char* title) {
     // caculate actual end line no if endLine is negative
 
     int actual_end_line_no = (args.endLine < 0) ?  content_line_count + args.endLine - 1: args.endLine;
+    if(actual_end_line_no - args.startLine<= 0){
+        printf("  End line %d is less than start line %d\n", actual_end_line_no, args.startLine);
+        free_string_array(file_lines, content_line_count);
+        free(content);
+        return ERROR();
+    }
     if (actual_end_line_no > content_line_count) {
         printf("  End line %d exceeds file length %d\n", actual_end_line_no, content_line_count);
         free_string_array(file_lines, content_line_count);
@@ -586,13 +532,13 @@ int replace_by_content(const char* file_path, const char* old_str, int start_lin
                       int backward_scan_limit) {
     if (!file_exists(file_path)) {
         printf("  File not found: %s\n", file_path);
-        return 0;
+        return ERROR();
     }
 
     char* content = read_file(file_path);
     if (content == NULL) {
         printf("  Failed to read file: %s\n", file_path);
-        return 0;
+        return ERROR();
     }
 
     // 规范化换行符为\n
@@ -636,7 +582,7 @@ int replace_by_content(const char* file_path, const char* old_str, int start_lin
         free(normalized_content);
         free(normalized_old_str);
         free(content);
-        return 0;
+        return ERROR();
     }
     
     // 执行替换
@@ -653,9 +599,9 @@ int replace_by_content(const char* file_path, const char* old_str, int start_lin
     char backup_path[MAX_PATH_LEN];
     snprintf(backup_path, sizeof(backup_path), ".jsondo/jsondo.lastbackup");
     copy_file(file_path, backup_path);
-    
+
     // 写入新内容
-    if (write_file(file_path, new_content)) {
+    if (!write_file(file_path, new_content)) {
         printf("  Deleted %d lines, inserted %d lines at L%d\n",
                old_line_count, new_line_count, line_number);
     } else {
@@ -666,9 +612,9 @@ int replace_by_content(const char* file_path, const char* old_str, int start_lin
         free(normalized_content);
         free(normalized_old_str);
         free(content);
-        return 0;
+        return ERROR();
     }
-    
+
     // 释放内存
     free_string_array(old_lines, old_line_count);
     free_string_array(new_lines, new_line_count);
@@ -676,186 +622,8 @@ int replace_by_content(const char* file_path, const char* old_str, int start_lin
     free(normalized_content);
     free(normalized_old_str);
     free(content);
-    
-    return 1;
-}
 
-// 按行替换文件方法（start_line_no和end_line_no是行号，从1开始）
-int replace_by_range(const char* file_path, int start_line_no, int end_line_no, const char* new_str,
-                     const char* start_line_str, const char* end_line_str,
-                     int backward_scan_limit, int forward_scan_limit) {
-    if (!file_exists(file_path)) {
-        printf("  File not found: %s\n", file_path);
-        return 0;
-    }
-
-    // 读取文件所有行
-    FILE* file = fopen(file_path, "r");
-    if (file == NULL) {
-        printf("Failed to open file: %s\n", file_path);
-        return 0;
-    }
-
-    char* lines[MAX_LINES];
-    int line_count = 0;
-    char buffer[MAX_LINE_LEN];
-
-    while (line_count < MAX_LINES && fgets(buffer, sizeof(buffer), file) != NULL) {
-        // 移除换行符
-        buffer[strcspn(buffer, "\r\n")] = '\0';
-        lines[line_count] = strdup(buffer);
-        line_count++;
-    }
-    fclose(file);
-
-    // 验证行号范围
-    if (start_line_no > line_count) {
-        printf("  Start line %d exceeds file length %d\n", start_line_no, line_count);
-        for (int i = 0; i < line_count; i++) free(lines[i]);
-        return 0;
-    }
-
-    // 如果end_line_no为-1，则替换到文件末尾
-    int actual_end_line_no = (end_line_no == -1) ? line_count : end_line_no;
-    if (actual_end_line_no > line_count) {
-        printf("  End line %d exceeds file length %d\n", actual_end_line_no, line_count);
-        for (int i = 0; i < line_count; i++) free(lines[i]);
-        return 0;
-    }
-
-    // 转换行号为数组索引
-    int start_index = start_line_no - 1;
-
-    // 校验起始行内容
-    int actual_start_line_no = start_line_no;
-    int start_line_count = 0;
-    char** start_lines = split_lines(start_line_str, &start_line_count);
-
-    if (!is_multi_lines_equal(lines, line_count, start_index, start_line_str)) {
-        // 尝试从前面搜索（索引）
-        int marker_start_index = locate_multi_lines_backward(start_lines, start_line_count,
-                                                      lines, line_count,
-                                                      start_index, backward_scan_limit);
-        if (marker_start_index == -1) {
-            // 向后搜索（索引）
-            marker_start_index = locate_multi_lines_forward(start_lines, start_line_count,
-                                                     lines, line_count,
-                                                     start_index, forward_scan_limit);
-        }
-
-        if (marker_start_index == -1) {
-            // 计算实际搜索的行号范围
-            int search_start_line = (start_index - backward_scan_limit < 0) ? 1 : start_index - backward_scan_limit + 1;
-            int search_end_line = start_index + forward_scan_limit + 1;
-            if (search_end_line > line_count) search_end_line = line_count;
-            printf("  W: Start marker not found in L%d~L%d.\n", search_start_line, search_end_line);
-            printf("SEARCHING: '%s'\n", start_line_str);
-            printf("ACTRUALLY: '%s'\n", lines[start_index]);
-            free_string_array(start_lines, start_line_count);
-            for (int i = 0; i < line_count; i++) free(lines[i]);
-            return 0;
-        }
-
-        actual_start_line_no = marker_start_index + 1;
-    }
-
-    // 校验结束行内容
-    int actual_end_line_no_found = actual_end_line_no;
-    int end_line_count = 0;
-    char** end_lines = split_lines(end_line_str, &end_line_count);
-
-    // 结束标记的起始索引是actual_start_line_no - 1 + start_line_count
-    int min_start_index_of_end_marker = actual_start_line_no - 1 + start_line_count;
-
-    // 如果指定了end_line_no
-    if (end_line_no != -1) {
-        if(end_line_no > actual_start_line_no)
-            min_start_index_of_end_marker = end_line_no - 1;
-        else{
-            printf("  WARN: endLine %d is less than adjusted startLine %d, adjusting search start index.\n",
-                   end_line_no, actual_start_line_no);
-        }
-    }
-
-    if (!is_multi_lines_equal(lines, line_count, actual_end_line_no_found - end_line_count, end_line_str)) {
-        int marker_end_index = locate_multi_lines_forward(end_lines, end_line_count,
-                                                     lines, line_count,
-                                                     min_start_index_of_end_marker, forward_scan_limit);
-
-        if (marker_end_index == -1) {
-            // 计算实际搜索的行号范围
-            int search_start_line = min_start_index_of_end_marker + 1;
-            int search_end_line = min_start_index_of_end_marker + forward_scan_limit + 1;
-            if (search_end_line > line_count) search_end_line = line_count;
-            printf("  WARN: End marker not found in L%d~L%d.\n", search_start_line, search_end_line);
-            printf("  SEARCHING: '%s'\n", end_line_str);
-            printf("  ACTRUALLY: '%s'\n", lines[actual_end_line_no - 1]);
-            free_string_array(start_lines, start_line_count);
-            free_string_array(end_lines, end_line_count);
-            for (int i = 0; i < line_count; i++) free(lines[i]);
-            return 0;
-        }
-
-        actual_end_line_no_found = marker_end_index + 1 + end_line_count;
-        printf("  INFO: Searching extended, found end marker at L%d instead of L%d\n",
-                   marker_end_index + 1, end_line_no);
-    }
-
-    // 转换为索引用于数组访问
-    int actual_start_index = actual_start_line_no - 1;
-    int actual_end_index = actual_end_line_no_found;
-
-    // 构建新内容
-    FILE* new_file = fopen(file_path, "w");
-    if (new_file == NULL) {
-        printf("  Failed to open file for writing: %s\n", file_path);
-        free_string_array(start_lines, start_line_count);
-        free_string_array(end_lines, end_line_count);
-        for (int i = 0; i < line_count; i++) free(lines[i]);
-        return 0;
-    }
-
-    // 写入开始行之前的内容
-    for (int i = 0; i < actual_start_index; i++) {
-        fprintf(new_file, "%s\n", lines[i]);
-    }
-
-    // 写入新内容
-    int new_str_count = 0;
-    char** new_lines = split_lines(new_str, &new_str_count);
-    for (int i = 0; i < new_str_count; i++) {
-        fprintf(new_file, "%s\n", new_lines[i]);
-    }
-
-    // 写入结束行之后的内容
-    for (int i = actual_end_index; i < line_count; i++) {
-        fprintf(new_file, "%s\n", lines[i]);
-    }
-
-    fclose(new_file);
-
-    // 备份原文件
-    char backup_path[MAX_PATH_LEN];
-    snprintf(backup_path, sizeof(backup_path), ".jsondo/jsondo.lastbackup");
-    copy_file(file_path, backup_path);
-
-    if (actual_start_line_no != start_line_no || actual_end_line_no_found != actual_end_line_no) {
-        printf("  Deleted %d lines, inserted %d lines, at L%d~L%d (adjusted from requested L%d~L%d)\n"
-            ,
-               actual_end_line_no_found - actual_start_line_no, new_str_count, actual_start_line_no, actual_end_line_no_found,
-               start_line_no, actual_end_line_no);
-    } else {
-        printf("  Delete %d lines, inserted %d lines at L%d~L%d\n",
-               actual_end_line_no_found - actual_start_line_no, new_str_count,start_line_no, end_line_no);
-    }
-
-    // 释放内存
-    free_string_array(start_lines, start_line_count);
-    free_string_array(end_lines, end_line_count);
-    free_string_array(new_lines, new_str_count);
-    for (int i = 0; i < line_count; i++) free(lines[i]);
-
-    return 1;
+    return 0;
 }
 
 // 辅助函数实现
@@ -951,12 +719,12 @@ char* read_file(const char* filename) {
 
 int write_file(const char* filename, const char* content) {
     FILE* file = fopen(filename, "wb");
-    if (file == NULL) return 0;
+    if (file == NULL) return ERROR();
     
     fwrite(content, 1, strlen(content), file);
     fclose(file);
-    
-    return 1;
+
+    return 0;
 }
 
 int file_exists(const char* filename) {
@@ -965,7 +733,7 @@ int file_exists(const char* filename) {
 }
 
 int index_to_line(const char* str, int index) {
-    if (str == NULL || index < 0 || index > (int)strlen(str)) return 0;
+    if (str == NULL || index < 0 || index > (int)strlen(str)) return ERROR();
     
     int line = 1;
     for (int i = 0; i < index; i++) {
@@ -1015,26 +783,26 @@ int find_last_line(char* lines[], int line_count, int start_index, const char* s
 }
 
 int is_ends_with(const char* str, const char* suffix) {
-    if (!str || !suffix) return 0;
+    if (!str || !suffix) return ERROR();
     size_t str_len = strlen(str);
     size_t suffix_len = strlen(suffix);
-    if (suffix_len > str_len) return 0;
+    if (suffix_len > str_len) return ERROR();
     return strcmp(str + str_len - suffix_len, suffix) == 0;
 }
 int is_starts_with(const char* str, const char* prefix) {
-    if (!str || !prefix) return 0;               // 空指针 → 返回 0
+    if (!str || !prefix) return ERROR();               // 空指针 → 返回 0
     
     size_t str_len = strlen(str);
     size_t prefix_len = strlen(prefix);
     
-    if (prefix_len > str_len) return 0;
+    if (prefix_len > str_len) return ERROR();
     
     return strncmp(str, prefix, prefix_len) == 0;
 }
 
 // 比较两行是否相等（line_number是行号，从1开始）
-int is_line_text_equal(const char* line1, const char* line2, int line_number) {
-    if (strcmp(line1, line2) == 0) return 1;
+bool is_line_text_equal(const char* line1, const char* line2, int line_number) {
+    if (strcmp(line1, line2) == 0) return true;
 
     if (line_number != -1) {
         printf("==== L%d: This Line is Not Equal ==== \n", line_number);
@@ -1042,7 +810,7 @@ int is_line_text_equal(const char* line1, const char* line2, int line_number) {
         printf("ACTRUALLY: '%s'\n\n", line1);
     }
 
-    return 0;
+    return false;
 }
 
 // 逐行替换方法（start_line_no是行号，从1开始）
@@ -1120,7 +888,7 @@ int replace_line_by_line(const char* file_path, char* file_lines[], int line_cou
         else{
             printf("SEARCHING: '%s'\n", search_lines[0]);
         }
-        return 0;
+        return ERROR();
     }
     else{
         
@@ -1130,7 +898,7 @@ int replace_line_by_line(const char* file_path, char* file_lines[], int line_cou
         printf("  E: Total lines of searching content is more than rest lines of source\n");
         printf("  Searching lines sum: %d, but %d lines from L%d to source.\n",
                search_count, line_count - (start_index), start_index + 1);
-        return 0;
+        return ERROR();
     }
 
     if (search_count > 1) {
@@ -1160,16 +928,16 @@ int replace_line_by_line(const char* file_path, char* file_lines[], int line_cou
                     printf("L%d <No Line>\n",i+1);
                 }
             }
-            return 0;
+            return ERROR();
         }
 
         // 检查其他行
         if (search_count > 2) {
             for (int i = 1; i < search_count - 1; i++) {
-                if (!is_line_text_equal(file_lines[start_index + i], search_lines[i], -1)) {
+                if (is_line_text_equal(file_lines[start_index + i], search_lines[i], -1)) {
                     printf("  Matched first %d lines, but mismatch at at L%d\n", i, start_index + i + 1);
                     is_line_text_equal(file_lines[start_index + i], search_lines[i], start_index + i + 1);
-                    return 0;
+                    return ERROR();
                 }
             }
         }
@@ -1179,7 +947,7 @@ int replace_line_by_line(const char* file_path, char* file_lines[], int line_cou
     FILE* file = fopen(file_path, "w");
     if (file == NULL) {
         printf("  Failed to open file for writing: %s\n", file_path);
-        return 0;
+        return ERROR();
     }
 
     // 写入开始行之前的内容
@@ -1198,7 +966,7 @@ int replace_line_by_line(const char* file_path, char* file_lines[], int line_cou
     }
 
     fclose(file);
-    return 1;
+    return 0;
 }
 
 char** split_lines(const char* str, int* count) {
@@ -1340,26 +1108,26 @@ char** split_special_multiline(const char* file_path, const char* text, int* cou
     return split_lines(text, count);
 }
 
-int is_multi_lines_equal(char* lines[], int line_count, int start_index, const char* comparing_str) {
-    if (start_index >= line_count) return 0;
+bool is_multi_lines_equal(char* lines[], int line_count, int start_index, const char* comparing_str) {
+    if (start_index >= line_count) return false;
     
     int compare_count = 0;
     char** compare_lines = split_lines(comparing_str, &compare_count);
     
     if (start_index + compare_count > line_count) {
         free_string_array(compare_lines, compare_count);
-        return 0;
+        return false;
     }
     
     for (int i = 0; i < compare_count; i++) {
         if (strcmp(lines[start_index + i], compare_lines[i]) != 0) {
             free_string_array(compare_lines, compare_count);
-            return 0;
+            return false;
         }
     }
     
     free_string_array(compare_lines, compare_count);
-    return 1;
+    return true;
 }
 
 int locate_multi_lines_forward(char* search_lines[], int search_count, 
@@ -1426,7 +1194,7 @@ int execute_read_file(cJSON* args_json) {
     cJSON* file_item = cJSON_GetObjectItem(args_json, "file");
     if (file_item == NULL || !cJSON_IsString(file_item)) {
         printf("  Missing or invalid file parameter\n");
-        return 0;
+        return ERROR();
     }
     char* temp_file = strdup(file_item->valuestring);
     char* file_trimmed = trim(temp_file);
@@ -1456,14 +1224,14 @@ int execute_read_file(cJSON* args_json) {
 
     if (!file_exists(file_path)) {
         printf("  File not found: %s\n", file_path);
-        return 0;
+        return ERROR();
     }
 
     // 读取文件所有行
     FILE* file = fopen(file_path, "r");
     if (file == NULL) {
         printf("  Failed to open file: %s\n", file_path);
-        return 0;
+        return ERROR();
     }
 
     char* lines[MAX_LINES];
@@ -1495,7 +1263,7 @@ int execute_read_file(cJSON* args_json) {
     if (start_index >= line_count) {
         // 起始行超出文件范围，无内容输出
         for (int i = 0; i < line_count; i++) free(lines[i]);
-        return 1;
+        return 0; // Empty content is OK
     }
 
     int end_index;
@@ -1523,5 +1291,5 @@ int execute_read_file(cJSON* args_json) {
     // 释放内存
     for (int i = 0; i < line_count; i++) free(lines[i]);
 
-    return 1;
+    return 0;
 }
