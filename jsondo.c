@@ -119,6 +119,18 @@ int main(int argc, char* argv[]) {
         return 0;
     }
 
+    // 解析 -c 参数并直接执行命令 JSON
+    if (argc >= 3 && strcmp(argv[1], "-c") == 0) {
+        // -c 参数后面应该跟一个 JSON 字符串
+        const char* json_content = argv[2];
+        
+        printf("Eval command from JSON string\n");
+        
+        int result = eval_command(json_content, "<inline>");
+        
+        return result == 0 ? 0 : 1;
+    }
+
     // 解析 -f 参数并执行命令文件
     if (argc >= 3 && strcmp(argv[1], "-f") == 0) {
         int all_success = 1;
@@ -163,7 +175,9 @@ int main(int argc, char* argv[]) {
 
 // 打印帮助信息
 void print_help() {
-    printf("Usage: jsondo -f <command_file>\n");
+    printf("Usage: jsondo -f <command_file> OR jsondo -c <json_command>\n");
+    printf("  -f <command_file> : Execute commands from a JSON file\n");
+    printf("  -c <json_command> : Execute commands from a JSON string\n");
     printf("For more information, please visit https://github.com/linsmod/jsondo\n");
 }
 
@@ -175,11 +189,19 @@ int eval_command(const char* json_content, const char* command_file) {
         return ERROR();
     }
     
-    cJSON* commands_array = cJSON_GetObjectItem(root, "commands");
-    if (commands_array == NULL || !cJSON_IsArray(commands_array)) {
-        printf("Invalid JSON format: missing 'commands' array\n");
-        cJSON_Delete(root);
-        return ERROR();
+    cJSON* commands_array;
+    
+    // 检查是否是包含 'commands' 数组的完整格式
+    cJSON* possible_commands = cJSON_GetObjectItem(root, "commands");
+    if (possible_commands != NULL && cJSON_IsArray(possible_commands)) {
+        // 完整格式: {"commands": [...]}
+        commands_array = possible_commands;
+    } else {
+        // 简化格式: 直接是命令对象 {"call": "...", "args": {...}}
+        // 将其包装成一个包含一个命令的数组
+        commands_array = cJSON_CreateArray();
+        cJSON_AddItemToArray(commands_array, root);
+        // 注意：这里不释放 root，因为它已经被添加到数组中
     }
     
     int command_count = cJSON_GetArraySize(commands_array);
@@ -1557,7 +1579,7 @@ int execute_read_file(cJSON* args_json) {
     }
 
     // 输出文件内容
-    printf("READ_FILE_OUTPUT:\n");
+    // printf("READ_FILE_OUTPUT:\n");
     for (int i = start_index; i < end_index; i++) {
         if (show_line_no) {
             printf("L%d %s\n", i + 1, lines[i]);
