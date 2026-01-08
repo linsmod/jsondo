@@ -1,8 +1,10 @@
+#include "cJSON/cJSON.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
 #include <stdbool.h>
+#include "jsondo.h"
 #ifdef _WIN32
 #include <direct.h>
 #include <io.h>
@@ -44,8 +46,8 @@ typedef struct {
     char new_str[MAX_STR_LEN];
     int startLine;  // 行号，从1开始
     int backward_scan_limit;
+    bool skip_occurrence_check;
 } ReplaceByContentArgs;
-
 typedef struct {
     char file[MAX_PATH_LEN];
     int startLine;  // 行号，从1开始
@@ -73,11 +75,11 @@ int execute_replace_by_content(cJSON* args_json);
 int execute_rewrite(cJSON* args_json, const char* title);
 int execute_read_file(cJSON* args_json);
 int replace_by_content(const char* file_path, const char* old_str, int start_line_no, const char* new_str,
-                      int backward_scan_limit);
+                      int backward_scan_limit,bool skip_occurrence_check);
 void delete_command_file(const char* command_file, int command_count);
 int copy_file(const char* src_path, const char* dst_path);
 char* trim(char* str);
-char* str_replace(const char* str, const char* old, const char* new);
+char* str_replace_all(const char* str, const char* old, const char* new);
 char* read_file(const char* filename);
 int write_file(const char* filename, const char* content);
 int file_exists(const char* filename);
@@ -85,10 +87,6 @@ int index_to_line(const char* str, int index);
 int find_first_line(char* lines[], int line_count, int start_index, const char* search);
 int find_last_line(char* lines[], int line_count, int start_index, const char* search);
 bool is_line_text_equal(const char* line1, const char* line2, int line_number);
-int replace_line_by_line(const char* file_path, char* file_lines[], int line_count,
-                         int start_line_no, char* search_lines[], int search_count,
-                         char* insert_lines[], int insert_count,
-                         int backward_scan_limit);
 char** split_lines(const char* str, int* count);
 char** split_special_multiline(const char* file_path, const char* text, int* count);
 bool is_multi_lines_equal(char* lines[], int line_count, int start_index, const char* comparing_str);
@@ -102,83 +100,161 @@ void free_string_array(char** array, int count);
 char* get_file_extension(const char* file_path);
 int is_special_extension(const char* ext);
 unsigned int hash_string(const char* str);
+unsigned int hash_trimmed_string(const char* str);
 int replace_line_by_line_v2(const char* file_path, char* file_lines[], int line_count,
                            int start_line_no, char* search_lines[], int search_count,
                            char* insert_lines[], int insert_count,
-                           int backward_scan_limit);
+                           int backward_scan_limit,bool skip_occurrence_check,unsigned int (*hash_func)(const char*));
 
 // 主函数
+static bool hash_after_trim = 0;
+
 #ifndef JSONDO_NO_MAIN
+
+typedef struct {
+    bool use_trimmed_hash;      // -t 参数
+    const char* json_string;    // -c 的参数
+    const char** input_files;   // -f 的参数
+    int input_file_count;
+} ProgramOptions;
+
+ProgramOptions parse_options(int argc, char* argv[]) {
+    ProgramOptions options = {0};
+    
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "-t") == 0 || strcmp(argv[i], "--trimmed") == 0) {
+            options.use_trimmed_hash = true;
+        } 
+        else if (strcmp(argv[i], "-p") == 0 || strcmp(argv[i], "--plain") == 0) {
+            options.use_trimmed_hash = false;
+        }
+        else if (strncmp(argv[i], "-t", 2) == 0 && strlen(argv[i]) > 2) {
+            options.use_trimmed_hash = true;
+        }
+        else if (strncmp(argv[i], "-p", 2) == 0 && strlen(argv[i]) > 2) {
+            options.use_trimmed_hash = false;
+        }
+        else if (strcmp(argv[i], "-c") == 0 && i + 1 < argc) {
+            options.json_string = argv[++i];
+        }
+        else if (strcmp(argv[i], "-f") == 0 && i + 1 < argc) {
+            // 收集所有文件参数
+            int start = i + 1;
+            int count = 0;
+            
+            // 计算文件数量
+            for (int j = start; j < argc && argv[j][0] != '-'; j++) {
+                count++;
+            }
+            
+            if (count > 0) {
+                options.input_files = (const char**)malloc(count * sizeof(char*));
+                options.input_file_count = count;
+                
+                for (int j = 0; j < count; j++) {
+                    options.input_files[j] = argv[start + j];
+                }
+                i += count;
+            }
+        }
+        else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0 ||
+                 strcmp(argv[i], "/help") == 0) {
+            // 帮助信息在main中处理
+        }
+    }
+    
+    return options;
+}
+
+void free_options(ProgramOptions* options) {
+    if (options->input_files != NULL) {
+        free(options->input_files);
+        options->input_files = NULL;
+    }
+}
+
 int main(int argc, char* argv[]) {
     // 创建目录
     MKDIR(".jsondo");
 
     // 显示帮助信息
-    if (argc == 1 || strcmp(argv[1], "/help") == 0 || strcmp(argv[1], "-h") == 0) {
+    if (argc == 1 || strcmp(argv[1], "-h") == 0 || strcmp(argv[1], "--help") == 0) {
         print_help();
         return 0;
     }
 
-    // 解析 -c 参数并直接执行命令 JSON
-    if (argc >= 3 && strcmp(argv[1], "-c") == 0) {
-        // -c 参数后面应该跟一个 JSON 字符串
-        const char* json_content = argv[2];
-        
+    // 解析参数
+    ProgramOptions options = parse_options(argc, argv);
+    
+    // 设置全局hash模式
+    hash_after_trim = options.use_trimmed_hash;
+    
+    // 执行命令
+    int result = 0;
+    
+    if (options.json_string != NULL) {
         printf("Eval command from JSON string\n");
-        
-        int result = eval_command(json_content, "<inline>");
-        
-        return result == 0 ? 0 : 1;
+        result = eval_command(options.json_string, "<inline>");
     }
-
-    // 解析 -f 参数并执行命令文件
-    if (argc >= 3 && strcmp(argv[1], "-f") == 0) {
+    else if (options.input_files != NULL && options.input_file_count > 0) {
         int all_success = 1;
-
-        // 遍历所有命令文件
-        for (int i = 2; i < argc; i++) {
-            const char* command_file = argv[i];
+        
+        for (int i = 0; i < options.input_file_count; i++) {
+            const char* command_file = options.input_files[i];
+            
             if (!file_exists(command_file)) {
                 printf("Command file not found: %s\n", command_file);
                 all_success = 0;
                 continue;
             }
-
+            
             char* json_content = read_file(command_file);
             if (json_content == NULL) {
                 printf("Failed to read command file: %s\n", command_file);
                 all_success = 0;
                 continue;
             }
-
+            
             printf("Eval command from %s\n", command_file);
-
-            int result = eval_command(json_content, command_file);
+            
+            int file_result = eval_command(json_content, command_file);
             free(json_content);
-
-            if (result != 0) {
+            
+            if (file_result != 0) {
                 all_success = 0;
             }
-
+            
             printf("\n");
         }
-
-        return all_success ? 0 : 1;
-    } else {
-        printf("Invalid arguments. Use -f <command_file> to specify the command file.\n");
-        return ERROR();
+        
+        result = all_success ? 0 : 1;
     }
-
-    return 0;
+    else {
+        printf("Error: No command specified. Use -f <file> or -c <json>\n");
+        print_help();
+        result = ERROR();
+    }
+    
+    free_options(&options);
+    return result;
 }
 #endif // JSONDO_NO_MAIN
 
-// 打印帮助信息
+// 简化帮助信息
 void print_help() {
-    printf("Usage: jsondo -f <command_file> OR jsondo -c <json_command>\n");
-    printf("  -f <command_file> : Execute commands from a JSON file\n");
-    printf("  -c <json_command> : Execute commands from a JSON string\n");
-    printf("For more information, please visit https://github.com/linsmod/jsondo\n");
+    printf("Usage: jsondo [options] -f <file> [file2...] OR jsondo [options] -c <json>\n");
+    printf("\nOptions:\n");
+    printf("  -t, --trimmed    Use trimmed text hash (ignore whitespace)\n");
+    printf("  -p, --plain      Use plain text hash (default)\n");
+    printf("  -h, --help       Show this help\n");
+    printf("\nCommands:\n");
+    printf("  -f <file>        Execute commands from JSON file(s)\n");
+    printf("  -c <json>        Execute command from JSON string\n");
+    printf("\nExamples:\n");
+    printf("  jsondo -f commands.json\n");
+    printf("  jsondo -t -f file1.json file2.json\n");
+    printf("  jsondo -c '{\"cmd\":\"replace\", ...}'\n");
+    printf("\nFor more: https://github.com/linsmod/jsondo\n");
 }
 
 // 解析并执行JSON命令
@@ -365,8 +441,24 @@ int execute_replace_by_content(cJSON* args_json) {
         args.backward_scan_limit = backward_item->valueint;
     }
 
+    args.skip_occurrence_check = 0;
+    cJSON* skip_occurrence_check_item = cJSON_GetObjectItem(args_json, "skip_occurrence_check");
+    if (skip_occurrence_check_item != NULL) {
+        if(cJSON_IsNumber(skip_occurrence_check_item))
+            args.skip_occurrence_check = skip_occurrence_check_item->valueint==1?true:false;
+        else if(cJSON_IsString(skip_occurrence_check_item)){
+            if(strcmp(skip_occurrence_check_item->valuestring,"true")==0)
+                args.skip_occurrence_check = 1;
+            if(strcmp(skip_occurrence_check_item->valuestring,"1")==0)
+                args.skip_occurrence_check = 1;
+        }
+        if(cJSON_IsBool(skip_occurrence_check_item) && cJSON_IsTrue(skip_occurrence_check_item)){
+            args.skip_occurrence_check = 1;
+        }
+    }
+
     return replace_by_content(args.file, args.old_str, args.startLine, args.new_str,
-                             args.backward_scan_limit);
+                             args.backward_scan_limit,args.skip_occurrence_check);
 }
 
 char* generate_random_str_with_prefix(const char* prefix, int rand_len) {
@@ -529,6 +621,7 @@ int execute_rewrite(cJSON* args_json, const char* title) {
         cJSON_AddStringToObject(command_obj, "title", title);
     }
     cJSON* args_obj = cJSON_CreateObject();
+    cJSON_AddStringToObject(args_obj, "skip_occurrence_check", "1");
     cJSON_AddStringToObject(args_obj, "file", replace_args.file);
     cJSON_AddStringToObject(args_obj, "old_str", replace_args.old_str);
     cJSON_AddStringToObject(args_obj, "new_str", replace_args.new_str);
@@ -547,10 +640,29 @@ int execute_rewrite(cJSON* args_json, const char* title) {
     fprintf(cmd_file, "%s", command_str);
     fclose(cmd_file);
     printf("Pending command generated: %s\n", random_str);
-    printf("Please preview the %d lines to be replaced:\n", actual_end_line_no - args.startLine + 1);
-    for(int i=args.startLine;i<=actual_end_line_no;i++){
-        printf("L%d | %s\n",i, file_lines[i-1]);
+    printf("Please preview the %d lines to be replaced:\n", content_line_count);
+
+    if (content_line_count <= 20) {
+        // 全部打印，无省略
+        for (int i = 1; i <= content_line_count; i++) {
+            printf("L%d | %s\n", i, file_lines[i - 1]);
+        }
+    } else {
+        // 打印前10行
+        for (int i = 1; i <= 10; i++) {
+            printf("L%d | %s\n", i, file_lines[i - 1]);
+        }
+
+        // 打印省略提示
+        int omitted = content_line_count - 20;
+        printf("... %d more lines\n", omitted);
+
+        // 打印后10行
+        for (int i = content_line_count - 9; i <= content_line_count; i++) {
+            printf("L%d | %s\n", i, file_lines[i - 1]);
+        }
     }
+
     printf("\n");
 
     printf("To apply these changes, run: jsondo -f %s\n", random_str);
@@ -561,10 +673,9 @@ int execute_rewrite(cJSON* args_json, const char* title) {
     free(content);
     return 0;
 }
-
 // 文件替换方法：将文件中的指定文本替换为新文本
 int replace_by_content(const char* file_path, const char* old_str, int start_line_no, const char* new_str,
-                      int backward_scan_limit) {
+                      int backward_scan_limit, bool skip_occurrence_check) {
     if (!file_exists(file_path)) {
         printf("  File not found: %s\n", file_path);
         return ERROR();
@@ -577,88 +688,42 @@ int replace_by_content(const char* file_path, const char* old_str, int start_lin
     }
 
     // 规范化换行符为\n
-    char* normalized_content = str_replace(content, "\r\n", "\n");
-    char* normalized_old_str = str_replace(old_str, "\r\n", "\n");
+    char* normalized_content = str_replace_all(content, "\r\n", "\n");
+    char* normalized_old_str = str_replace_all(old_str, "\r\n", "\n");
+    char* normalized_new_str = str_replace_all(new_str, "\r\n", "\n");
 
-    // 查找旧文本
-    char* found = strstr(normalized_content, normalized_old_str);
-    if (found == NULL) {
-        // printf("debug: normalized_content:\n%s\n", normalized_content);
-        // printf("debug: normalized_old_str:\n%s\n", normalized_old_str);
-        // 尝试逐行替换
-        int search_count = 0, insert_count = 0;
-        char** search_lines = split_special_multiline(file_path, normalized_old_str, &search_count);
-        char** insert_lines = split_special_multiline(file_path, new_str, &insert_count);
-
-        // 分割内容为行
-        int content_line_count = 0;
-        char** file_lines = split_lines(normalized_content, &content_line_count);
-
-        int result = replace_line_by_line_v2(file_path, file_lines, content_line_count,
-                                         start_line_no, search_lines, search_count,
-                                         insert_lines, insert_count,
-                                         backward_scan_limit);
-
-        // 释放内存
-        free_string_array(search_lines, search_count);
-        free_string_array(insert_lines, insert_count);
-        free_string_array(file_lines, content_line_count);
-        free(normalized_content);
-        free(normalized_old_str);
-        free(content);
-
-        return result;
+    int search_count = 0, insert_count = 0;
+    char** search_lines = split_special_multiline(file_path, normalized_old_str, &search_count);
+    char** insert_lines = split_special_multiline(file_path, normalized_new_str, &insert_count);
+    
+    // 分割内容为行
+    int content_line_count = 0;
+    char** file_lines = split_lines(normalized_content, &content_line_count);
+    
+    int result = replace_line_by_line_v2(file_path, file_lines, content_line_count,
+                                     start_line_no, search_lines, search_count,
+                                     insert_lines, insert_count,
+                                     backward_scan_limit, skip_occurrence_check, hash_string);
+    if(result==ERROR_PATTERN_NOT_FOUND && hash_after_trim) {
+        printf("Adjusted hash function and retrying...\n");
+        result = replace_line_by_line_v2(file_path, file_lines, content_line_count,
+                                     start_line_no, search_lines, search_count,
+                                     insert_lines, insert_count,
+                                     backward_scan_limit, skip_occurrence_check, hash_trimmed_string);
     }
     
-    // 检查是否有多个匹配项
-    char* next_found = strstr(found + strlen(normalized_old_str), normalized_old_str);
-    if (next_found != NULL) {
-        printf("  Failed to apply this change due to multiple occurrences found in: %s\n", file_path);
-        free(normalized_content);
-        free(normalized_old_str);
-        free(content);
-        return ERROR();
-    }
-    
-    // 执行替换
-    int index = found - normalized_content;
-    char* new_content = str_replace(normalized_content, normalized_old_str, new_str);
-    
-    // 计算行数和删除/插入的行数
-    int line_number = index_to_line(normalized_content, index);
-    int old_line_count = 0, new_line_count = 0;
-    char** old_lines = split_lines(normalized_old_str, &old_line_count);
-    char** new_lines = split_lines(new_str, &new_line_count);
-    
-    // 备份原文件
-    char backup_path[MAX_PATH_LEN];
-    snprintf(backup_path, sizeof(backup_path), ".jsondo/jsondo.lastbackup");
-    copy_file(file_path, backup_path);
-
-    // 写入新内容
-    if (!write_file(file_path, new_content)) {
-        printf("  Deleted %d lines, inserted %d lines at L%d\n",
-               old_line_count, new_line_count, line_number);
-    } else {
-        printf("  Failed to write file: %s\n", file_path);
-        free_string_array(old_lines, old_line_count);
-        free_string_array(new_lines, new_line_count);
-        free(new_content);
-        free(normalized_content);
-        free(normalized_old_str);
-        free(content);
-        return ERROR();
-    }
-
     // 释放内存
-    free_string_array(old_lines, old_line_count);
-    free_string_array(new_lines, new_line_count);
-    free(new_content);
+    
+    // 释放内存
+    free_string_array(search_lines, search_count);
+    free_string_array(insert_lines, insert_count);
+    free_string_array(file_lines, content_line_count);
     free(normalized_content);
     free(normalized_old_str);
+    free(normalized_new_str);
     free(content);
-
-    return 0;
+    
+    return result;
 }
 
 // 辅助函数实现
@@ -693,8 +758,37 @@ char* trim(char* str) {
     
     return str;
 }
-
-char* str_replace(const char* str, const char* old, const char* new) {
+char* str_replace_first(const char* str, const char* old, const char* new) {
+    if (str == NULL || old == NULL || new == NULL) return NULL;
+    
+    int old_len = strlen(old);
+    int new_len = strlen(new);
+    
+    // 只找第一个匹配
+    const char* pos = strstr(str, old);
+    if (pos == NULL) {
+        // 没找到，返回原字符串的副本
+        return strdup(str);
+    }
+    
+    // 只计算一次替换的大小
+    int new_size = strlen(str) + (new_len - old_len) + 1;
+    char* result = (char*)malloc(new_size);
+    if (result == NULL) return NULL;
+    
+    // 复制第一部分
+    int before_len = pos - str;
+    memcpy(result, str, before_len);
+    
+    // 复制新文本
+    memcpy(result + before_len, new, new_len);
+    
+    // 复制剩余部分
+    strcpy(result + before_len + new_len, pos + old_len);
+    
+    return result;
+}
+char* str_replace_all(const char* str, const char* old, const char* new) {
     if (str == NULL || old == NULL || new == NULL) return NULL;
     
     int old_len = strlen(old);
@@ -846,157 +940,6 @@ bool is_line_text_equal(const char* line1, const char* line2, int line_number) {
     }
 
     return false;
-}
-
-// 逐行替换方法（start_line_no是行号，从1开始）
-// 新搜索逻辑：先从start_line_no往后搜索，找不到则从start_line_no-1往前搜索backward_scan_limit行
-int replace_line_by_line(const char* file_path, char* file_lines[], int line_count,
-                         int start_line_no, char* search_lines[], int search_count,
-                         char* insert_lines[], int insert_count,
-                         int backward_scan_limit) {
-    // 处理负数行号（从倒数第n行开始）
-    int actual_start_line_no = start_line_no;
-    if (start_line_no < 0) {
-        actual_start_line_no = line_count + start_line_no;
-    }
-    // startLine=0时，从第1行开始
-    if (actual_start_line_no < 1) actual_start_line_no = 1;
-
-    int start_index = -1;
-
-    // 第一阶段：从actual_start_line_no往后搜索到文件末尾
-    int start_search_index = actual_start_line_no - 1;
-    int possible_candinate_found = 0;
-    for (int i = start_search_index; i < line_count; i++) {
-        if (strcmp(file_lines[i], search_lines[0]) == 0) {
-            start_index = i;
-            printf("  I: First line detected at L%d\n", start_index + 1);
-            break;
-        }
-        // 检查是否包含expected内容作为子串
-        else if(strlen(search_lines[0])>0 && strstr(file_lines[i], search_lines[0])){
-            printf("  D: [Non-exact Match] L%d found '%s' vs expected '%s'\n", 
-                i + 1, file_lines[i], search_lines[0]);
-                possible_candinate_found++;
-        }
-        else{
-            // printf("  D: L%d: Check '%s' against '%s'\n", i + 1, search_lines[0],file_lines[i]);
-        }
-    }
-
-    // 第二阶段：如果没找到，从start_line_no-1往前搜索backward_scan_limit行
-    if (start_index == -1 && backward_scan_limit > 0) {
-        int backward_start = actual_start_line_no - 1 - 1;  // 从start_line_no-1开始
-        int backward_end = (backward_start - backward_scan_limit < 0) ? 0 : backward_start - backward_scan_limit + 1;
-        for (int i = backward_start; i >= backward_end; i--) {
-            if (strcmp(file_lines[i], search_lines[0]) == 0) {
-                start_index = i;
-                printf("  I: First line matched using backward scan at L%d\n", start_index + 1);
-                break;
-            }
-        }
-    }
-
-    if (start_index == -1) {
-        // 计算实际搜索的行号范围
-        int search_start_line = actual_start_line_no;
-        int search_end_line = line_count;
-        int searched_backward = 0;
-        if (backward_scan_limit > 0) {
-            int backward_line_no = actual_start_line_no - 1;
-            if (backward_line_no < 1) backward_line_no = 1;
-            if (backward_line_no < search_start_line) search_start_line = backward_line_no;
-            searched_backward = 1;
-        }
-        printf("  E: First line mismatch, searched L%d~L%d\n", search_start_line, search_end_line);
-        if (searched_backward && actual_start_line_no > search_start_line) {
-            printf("     (Also searched backward L%d~L%d)\n", actual_start_line_no, (actual_start_line_no - backward_scan_limit < 1) ? 1 : actual_start_line_no - backward_scan_limit);
-        }
-        if(possible_candinate_found){
-            printf("  D: %d non-exact matches found for first line.\n", possible_candinate_found);
-        }
-        else{
-            printf("SEARCHING: '%s'\n", search_lines[0]);
-        }
-        return ERROR();
-    }
-    else{
-        
-    }
-
-    if (start_index + search_count > line_count) {
-        printf("  E: Total lines of searching content is more than rest lines of source\n");
-        printf("  Searching lines sum: %d, but %d lines from L%d to source.\n",
-               search_count, line_count - (start_index), start_index + 1);
-        return ERROR();
-    }
-
-    if (search_count > 1) {
-        // 检查最后一行：从最后一行的理论位置开始往后搜索到文件末尾
-        // 注意：start_index - 1是因为start_index已经是第一行的位置了
-        int last_line_theoretical_pos = (start_index - 1) + search_count - 1;
-        int end_index = -1;
-        for (int i = last_line_theoretical_pos; i < line_count; i++) {
-            if (strcmp(file_lines[i], search_lines[search_count - 1]) == 0) {
-                end_index = i;
-                break;
-            }
-        }
-
-        if (end_index == -1) {
-            printf("  E: Last line mismatch, searched L%d~L%d, search has %d lines\n", last_line_theoretical_pos + 1, line_count, search_count);
-            printf("SEARCHING:\n'");
-            for(int i=0;i<search_count;i++){
-                printf("L%d %s\n",i+1, search_lines[i]);
-            }
-            printf("'\n");
-            printf("ACTRUALLY:\n");
-            for(int i=0;i<search_count;i++){
-                if(start_index + i < line_count){
-                    printf("L%d %s\n",i+1, file_lines[start_index + i]);
-                } else {
-                    printf("L%d <No Line>\n",i+1);
-                }
-            }
-            return ERROR();
-        }
-
-        // 检查其他行
-        if (search_count > 2) {
-            for (int i = 1; i < search_count - 1; i++) {
-                if (is_line_text_equal(file_lines[start_index + i], search_lines[i], -1)) {
-                    printf("  Matched first %d lines, but mismatch at L%d\n", i, start_index + i + 1);
-                    is_line_text_equal(file_lines[start_index + i], search_lines[i], start_index + i + 1);
-                    return ERROR();
-                }
-            }
-        }
-    }
-
-    // 所有行匹配，执行替换
-    FILE* file = fopen(file_path, "w");
-    if (file == NULL) {
-        printf("  Failed to open file for writing: %s\n", file_path);
-        return ERROR();
-    }
-
-    // 写入开始行之前的内容
-    for (int i = 0; i < start_index; i++) {
-        fprintf(file, "%s\n", file_lines[i]);
-    }
-
-    // 写入插入内容
-    for (int i = 0; i < insert_count; i++) {
-        fprintf(file, "%s\n", insert_lines[i]);
-    }
-
-    // 写入剩余内容
-    for (int i = start_index + search_count; i < line_count; i++) {
-        fprintf(file, "%s\n", file_lines[i]);
-    }
-
-    fclose(file);
-    return 0;
 }
 
 char** split_lines(const char* str, int* count) {
@@ -1229,240 +1172,168 @@ unsigned int hash_string(const char* str) {
     
     return hash;
 }
+unsigned int hash_trimmed_string(const char* str) {
+    if (str == NULL) return 0;
+    
+    unsigned int hash = 5381;
+    int c;
+    
+    // 跳过头部空白
+    while (isspace(*str)) str++;
+    
+    // 计算hash（不包括尾部空白）
+    const char* end = str + strlen(str) - 1;
+    while (end >= str && isspace(*end)) end--;
+    
+    for (const char* p = str; p <= end; p++) {
+        c = *p;
+        hash = ((hash << 5) + hash) + c;
+    }
+    
+    return hash;
+}
 
-// 逐行替换方法v2：使用hash快速定位多行匹配
-// 思路：先将每行转为hash，然后查找hash序列，最后反查回实际行号进行替换
-int replace_line_by_line_v2(const char* file_path, char* file_lines[], int line_count,
+int replace_line_by_line_v2(const char* file_path, char* file_lines[], int file_line_count,
                            int start_line_no, char* search_lines[], int search_count,
                            char* insert_lines[], int insert_count,
-                           int backward_scan_limit) {
-    // 处理负数行号（从倒数第n行开始）
+                           int backward_scan_limit, bool skip_occurrence_check,
+                           unsigned int (*hash_func)(const char*)) {
+    // 处理负数行号
     int actual_start_line_no = start_line_no;
     if (start_line_no < 0) {
-        actual_start_line_no = line_count + start_line_no;
+        actual_start_line_no = file_line_count + start_line_no;
     }
-    // startLine=0时，从第1行开始
     if (actual_start_line_no < 1) actual_start_line_no = 1;
 
-    // 第一步：为所有file_lines生成hash数组
-    unsigned int* file_hashes = (unsigned int*)malloc(line_count * sizeof(unsigned int));
-    if (file_hashes == NULL) {
+    // 第一步：创建文件行的hash表（带行索引）
+    HashTable file_hash_table;
+    file_hash_table.count = file_line_count;
+    file_hash_table.entries = (HashEntry*)malloc(file_line_count * sizeof(HashEntry));
+    if (file_hash_table.entries == NULL) {
         printf("  E: Failed to allocate memory for file lines\n");
         return ERROR();
     }
-    for (int i = 0; i < line_count; i++) {
-        file_hashes[i] = hash_string(file_lines[i]);
+    
+    for (int i = 0; i < file_line_count; i++) {
+        file_hash_table.entries[i].hash = hash_func(file_lines[i]);
+        file_hash_table.entries[i].line_index = i;
     }
 
-    // 第二步：为search_lines生成hash数组
+    // 第二步：创建搜索模式的hash数组
     unsigned int* search_hashes = (unsigned int*)malloc(search_count * sizeof(unsigned int));
     if (search_hashes == NULL) {
         printf("  E: Failed to allocate memory for search lines\n");
-        free(file_hashes);
+        free(file_hash_table.entries);
         return ERROR();
     }
-    for (int i = 0; i < search_count; i++) {
-        search_hashes[i] = hash_string(search_lines[i]);
-    }
-
-    // 第三步：构建hash序列字符串（用特殊分隔符连接）
-    // 使用非打印字符作为分隔符，避免与实际hash冲突
-    char hash_delim[] = "|";
     
-    // 构建文件hash字符串
-    char* file_hash_str = NULL;
-    size_t file_hash_len = 0;
-    for (int i = 0; i < line_count; i++) {
-        char hash_str[32];
-        int len = snprintf(hash_str, sizeof(hash_str), "%s%u", 
-                          (i > 0) ? hash_delim : "", file_hashes[i]);
-        file_hash_str = realloc(file_hash_str, file_hash_len + len + 1);
-        if (file_hash_str == NULL) {
-            printf("  E: Failed to allocate memory for search string\n");
-            free(file_hashes);
-            free(search_hashes);
-            return ERROR();
-        }
-        memcpy(file_hash_str + file_hash_len, hash_str, len);
-        file_hash_len += len;
-        file_hash_str[file_hash_len] = '\0';
-    }
-
-    // 构建搜索hash字符串
-    char* search_hash_str = NULL;
-    size_t search_hash_len = 0;
     for (int i = 0; i < search_count; i++) {
-        char hash_str[32];
-        int len = snprintf(hash_str, sizeof(hash_str), "%s%u", 
-                          (i > 0) ? hash_delim : "", search_hashes[i]);
-        search_hash_str = realloc(search_hash_str, search_hash_len + len + 1);
-        if (search_hash_str == NULL) {
-            printf("  E: Failed to allocate memory for search string\n");
-            free(file_hashes);
-            free(search_hashes);
-            free(file_hash_str);
-            return ERROR();
-        }
-        memcpy(search_hash_str + search_hash_len, hash_str, len);
-        search_hash_len += len;
-        search_hash_str[search_hash_len] = '\0';
+        search_hashes[i] = hash_func(search_lines[i]);
     }
 
-    // 第四步：在文件hash字符串中查找搜索hash字符串
-    char* hash_found = strstr(file_hash_str, search_hash_str);
-    if (hash_found == NULL) {
-        // 逐步缩短搜索字符串，定位是哪一行不匹配
-        int max_matched = 0;
-        for (int i = search_count - 1; i >= 1; i--) {
-            // 构建前i行的hash字符串
-            char* partial_hash_str = NULL;
-            size_t partial_len = 0;
-            for (int j = 0; j < i; j++) {
-                char hash_str[32];
-                int len = snprintf(hash_str, sizeof(hash_str), "%s%u", 
-                                  (j > 0) ? hash_delim : "", search_hashes[j]);
-                partial_hash_str = realloc(partial_hash_str, partial_len + len + 1);
-                if (partial_hash_str == NULL) break;
-                memcpy(partial_hash_str + partial_len, hash_str, len);
-                partial_len += len;
-                partial_hash_str[partial_len] = '\0';
-            }
-            
-            if (partial_hash_str != NULL) {
-                char* partial_found = strstr(file_hash_str, partial_hash_str);
-                if (partial_found != NULL) {
-                    max_matched = i;
-                    
-                    free(partial_hash_str);
-                    break;
-                }
-                free(partial_hash_str);
-            }
-        }
-
-        // 计算匹配行在源文件中的位置
-        int line_index = -1;
-        if (max_matched > 0) {
-            // 重新构建前max_matched行的hash字符串
-            char* matched_hash_str = NULL;
-            size_t matched_len = 0;
-            for (int j = 0; j < max_matched; j++) {
-                char hash_str[32];
-                int len = snprintf(hash_str, sizeof(hash_str), "%s%u", 
-                                  (j > 0) ? hash_delim : "", search_hashes[j]);
-                matched_hash_str = realloc(matched_hash_str, matched_len + len + 1);
-                if (matched_hash_str == NULL) break;
-                memcpy(matched_hash_str + matched_len, hash_str, len);
-                matched_len += len;
-                matched_hash_str[matched_len] = '\0';
-            }
-            
-            if (matched_hash_str != NULL) {
-                char* matched_found = strstr(file_hash_str, matched_hash_str);
-                if (matched_found != NULL) {
-                    // 计算匹配位置在file_hash_str中的偏移
-                    size_t matched_offset = matched_found - file_hash_str;
-                    // 通过偏移量反推行号
-                    int matched_index = 0;
-                    size_t pos = 0;
-                    while (pos < matched_offset && pos < file_hash_len) {
-                        if (strncmp(file_hash_str + pos, hash_delim, strlen(hash_delim)) == 0) {
-                            matched_index++;
-                        }
-                        pos++;
-                    }
-                    line_index = matched_index;
-                }
-                free(matched_hash_str);
+    // 第三步：直接搜索hash序列（不需要字符串转换！）
+    int found_start_index = -1;
+    
+    // 应用 start_line_no 和 backward_scan_limit
+    int search_idx_start = actual_start_line_no - 1;  // 转为0-based
+    if (search_idx_start < 0) search_idx_start = 0;
+    
+    // 如果有反向扫描，扩大起始范围
+    int search_idx_from = search_idx_start;
+    if (backward_scan_limit > 0) {
+        search_idx_from = search_idx_start - backward_scan_limit;
+        if (search_idx_from < 0) search_idx_from = 0;
+    }
+    
+    // 在指定范围内搜索
+    for (int i = search_idx_from; i <= file_line_count - search_count; i++) {
+        int matched = 1;
+        
+        // 检查连续的hash是否匹配
+        for (int j = 0; j < search_count; j++) {
+            if (file_hash_table.entries[i + j].hash != search_hashes[j]) {
+                matched = 0;
+                break;
             }
         }
         
-        if (max_matched > 0 && line_index >= 0) {
-            printf("  D: Search pattern mismatch, only first %d lines matched\n", max_matched);
-            for(int j = max_matched; j < search_count; j++){
-                int src_line_no = line_index + j + 1;  // 转为1-based行号
-                if(j == max_matched){
-                    printf(">>> L%d: '%s' vs '%s'\n", src_line_no, search_lines[j], file_lines[line_index + j]);
-                } else {
-                    printf("    L%d: '%s' vs '%s'\n", src_line_no, search_lines[j], file_lines[line_index + j]);
+        if (matched) {
+            // 检查是否在要求的起始行之后（如果是从更早开始搜索的）
+            if (i >= search_idx_start) {
+                found_start_index = i;
+                break;
+            } else if (backward_scan_limit > 0 && 
+                      i >= search_idx_start - backward_scan_limit) {
+                // 在反向扫描范围内找到
+                found_start_index = i;
+                break;
+            }
+        }
+    }
+
+    // 第四步：如果没找到，提供详细的错误信息
+    if (found_start_index == -1) {
+        printf("  E: No occurrences found");
+        
+        // 检查是否至少部分匹配（简化版）
+        for (int i = search_idx_from; i < file_line_count; i++) {
+            if (file_hash_table.entries[i].hash == search_hashes[0]) {
+                printf(" (but found first line match at L%d)", i + 1);
+                break;
+            }
+        }
+        printf("\n");
+        
+        free(file_hash_table.entries);
+        free(search_hashes);
+        return ERROR_PATTERN_NOT_FOUND;
+    } else {
+        printf("  I: Occurrences found at L%d\n", found_start_index + 1);
+    }
+
+    // 第五步：检查多个匹配（如果要求）
+    if (!skip_occurrence_check) {
+        // 继续从找到的位置之后搜索
+        for (int i = found_start_index + 1; i <= file_line_count - search_count; i++) {
+            int matched = 1;
+            for (int j = 0; j < search_count; j++) {
+                if (file_hash_table.entries[i + j].hash != search_hashes[j]) {
+                    matched = 0;
+                    break;
                 }
             }
-            printf("\n");
-        } else {
-            // 连第一行都匹配不上
-            printf("  E: No occurrences found, searched entire file\n");
+            if (matched) {
+                printf("  E: Multiple occurrences found in file (also at L%d)\n", i + 1);
+                free(file_hash_table.entries);
+                free(search_hashes);
+                return ERROR();
+            }
         }
-        free(file_hashes);
-        free(search_hashes);
-        free(file_hash_str);
-        free(search_hash_str);
-        return ERROR();
-    }
-    else{
-        printf("  I: Occurrences found at L%ld\n", hash_found - file_hash_str + 1);
-    }
-
-    // 检查是否有多个匹配
-    char* next_hash_found = strstr(hash_found + strlen(search_hash_str), search_hash_str);
-    if (next_hash_found != NULL) {
-        printf("  E: Multiple occurrences found in file\n");
-        free(file_hashes);
-        free(search_hashes);
-        free(file_hash_str);
-        free(search_hash_str);
-        return ERROR();
-    }
-
-    // 第五步：计算hash序列的偏移量，反查回实际行号
-    // hash_found指向的位置相对于file_hash_str的偏移量
-    size_t hash_offset = hash_found - file_hash_str;
-    
-    // 计算这是第几个hash（通过数分隔符）
-    int start_index = 0;
-    size_t pos = 0;
-    while (pos < hash_offset && pos < file_hash_len) {
-        if (strncmp(file_hash_str + pos, hash_delim, strlen(hash_delim)) == 0) {
-            start_index++;
-        }
-        pos++;
     }
 
     // 第六步：验证实际行内容（防止hash冲突）
-    if (start_index + search_count > line_count) {
-        printf("  E: Hash match beyond file boundary\n");
-        free(file_hashes);
-        free(search_hashes);
-        free(file_hash_str);
-        free(search_hash_str);
-        return ERROR();
-    }
-
     for (int i = 0; i < search_count; i++) {
-        if (strcmp(file_lines[start_index + i], search_lines[i]) != 0) {
-            printf("  E: Mismatch at L%d\n", start_index + i + 1);
+        if (strcmp(file_lines[found_start_index + i], search_lines[i]) != 0) {
+            printf("  E: Hash collision detected at L%d\n", found_start_index + i + 1);
             printf("SEARCHING: '%s'\n", search_lines[i]);
-            printf("ACTRUALLY: '%s'\n", file_lines[start_index + i]);
-            free(file_hashes);
+            printf("ACTRUALLY: '%s'\n", file_lines[found_start_index + i]);
+            free(file_hash_table.entries);
             free(search_hashes);
-            free(file_hash_str);
-            free(search_hash_str);
             return ERROR();
         }
     }
 
-    // 第七步：执行替换
+    // 第七步：执行替换（和原来一样）
     FILE* file = fopen(file_path, "w");
     if (file == NULL) {
         printf("  E: Failed to open file for writing: %s\n", file_path);
-        free(file_hashes);
+        free(file_hash_table.entries);
         free(search_hashes);
-        free(file_hash_str);
-        free(search_hash_str);
         return ERROR();
     }
 
     // 写入开始行之前的内容
-    for (int i = 0; i < start_index; i++) {
+    for (int i = 0; i < found_start_index; i++) {
         fprintf(file, "%s\n", file_lines[i]);
     }
 
@@ -1472,17 +1343,15 @@ int replace_line_by_line_v2(const char* file_path, char* file_lines[], int line_
     }
 
     // 写入剩余内容
-    for (int i = start_index + search_count; i < line_count; i++) {
+    for (int i = found_start_index + search_count; i < file_line_count; i++) {
         fprintf(file, "%s\n", file_lines[i]);
     }
 
     fclose(file);
     
     // 释放内存
-    free(file_hashes);
+    free(file_hash_table.entries);
     free(search_hashes);
-    free(file_hash_str);
-    free(search_hash_str);
     
     return 0;
 }
