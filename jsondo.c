@@ -244,8 +244,8 @@ int main(int argc, char* argv[]) {
 void print_help() {
     printf("Usage: jsondo [options] -f <file> [file2...] OR jsondo [options] -c <json>\n");
     printf("\nOptions:\n");
-    printf("  -t, --trimmed    Use trimmed text hash (ignore whitespace)\n");
-    printf("  -p, --plain      Use plain text hash (default)\n");
+    printf("  -t, --trimmed    Use trimmed text hash when jsondo compare lines (ignore whitespace)\n");
+    printf("  -p, --plain      Use plain text hash when jsondo compare lines (default)\n");
     printf("  -h, --help       Show this help\n");
     printf("\nCommands:\n");
     printf("  -f <file>        Execute commands from JSON file(s)\n");
@@ -524,42 +524,44 @@ int execute_rewrite(cJSON* args_json, const char* title) {
     strncpy(args.new_str, new_str_item->valuestring, sizeof(args.new_str) - 1);
 
     // get content between startLine and endLine for validation
-    char* content = read_file(args.file);
-    if (content == NULL) {
+    char* file_content = read_file(args.file);
+    if (file_content == NULL) {
         printf("  ERROR: Failed to read file: %s\n", args.file);
         return ERROR();
     }
-    int content_line_count = 0;
-    char** file_lines = split_lines(content, &content_line_count);
-    if (args.startLine > content_line_count) {
-        printf("  ERROR: Start line %d exceeds file length %d\n", args.startLine, content_line_count);
-        free_string_array(file_lines, content_line_count);
-        free(content);
+    int file_line_count = 0;
+    char** file_lines = split_lines(file_content, &file_line_count);
+    if (args.startLine > file_line_count) {
+        printf("  ERROR: Start line %d exceeds file length %d\n", args.startLine, file_line_count);
+        free_string_array(file_lines, file_line_count);
+        free(file_content);
         return ERROR();
     }
     // caculate actual end line no if endLine is negative
 
-    int actual_end_line_no = (args.endLine < 0) ?  content_line_count + args.endLine - 1: args.endLine;
-    if(actual_end_line_no - args.startLine< 0){
-        printf("  ERROR: End line %d is less than start line %d\n", actual_end_line_no, args.startLine);
-        free_string_array(file_lines, content_line_count);
-        free(content);
+    int actual_search_end_line_no = (args.endLine < 0) ?  file_line_count + args.endLine - 1: args.endLine;
+    if(actual_search_end_line_no - args.startLine< 0){
+        printf("  ERROR: End line %d is less than start line %d\n", actual_search_end_line_no, args.startLine);
+        free_string_array(file_lines, file_line_count);
+        free(file_content);
         return ERROR();
     }
-    if (actual_end_line_no > content_line_count) {
-        printf("  ERROR: End line %d exceeds file length %d\n", actual_end_line_no, content_line_count);
-        free_string_array(file_lines, content_line_count);
-        free(content);
+    if (actual_search_end_line_no > file_line_count) {
+        printf("  ERROR: End line %d exceeds file length %d\n", actual_search_end_line_no, file_line_count);
+        free_string_array(file_lines, file_line_count);
+        free(file_content);
         return ERROR();
     }
+
+    int searching_line_count = actual_search_end_line_no - args.startLine + 1;
 
     char* generated_command_file = ".jsondo/generated_";
     // use a random file name to avoid conflict
     char* random_str = generate_random_str_with_prefix(generated_command_file,10);
     if(random_str == NULL) {
         printf("  ERROR: Tool internal error.\n");
-        free_string_array(file_lines, content_line_count);
-        free(content);
+        free_string_array(file_lines, file_line_count);
+        free(file_content);
         return ERROR();
     }
 
@@ -577,18 +579,18 @@ int execute_rewrite(cJSON* args_json, const char* title) {
     size_t current_len = 0;
     const size_t max_len = sizeof(replace_args.old_str) - 1;
 
-    for (int i = args.startLine; i <= actual_end_line_no; i++) {
+    for (int i = args.startLine; i <= actual_search_end_line_no; i++) {
         size_t line_len = strlen(file_lines[i - 1]);
-        size_t needed = line_len + (i < actual_end_line_no ? 1 : 0); // +1 for '\n'
+        size_t needed = line_len + (i < actual_search_end_line_no ? 1 : 0); // +1 for '\n'
 
         if (current_len + needed > max_len) {
             fprintf(stderr, "  ERROR: old_str truncated (max %zu bytes)\n", max_len);
-            free_string_array(file_lines, content_line_count);
-            free(content);
+            free_string_array(file_lines, file_line_count);
+            free(file_content);
             return ERROR();
         }
         strcat(replace_args.old_str, file_lines[i - 1]);
-        if (i < actual_end_line_no) {
+        if (i < actual_search_end_line_no) {
             strcat(replace_args.old_str, "\n");
         }
         current_len += needed;
@@ -607,8 +609,8 @@ int execute_rewrite(cJSON* args_json, const char* title) {
     FILE* cmd_file = fopen(random_str, "w");
     if (cmd_file == NULL) {
         printf("  ERROR: Failed to create command file: %s\n", random_str);
-        free_string_array(file_lines, content_line_count);
-        free(content);
+        free_string_array(file_lines, file_line_count);
+        free(file_content);
         return ERROR();
     }
     // use cJSON to write command
@@ -633,33 +635,37 @@ int execute_rewrite(cJSON* args_json, const char* title) {
     char* command_str = cJSON_Print(root);
     if(!command_str){
         printf("  ERROR: Tool internal error, Failed to print command json.\n");
-        free_string_array(file_lines, content_line_count);
-        free(content);
+        free_string_array(file_lines, file_line_count);
+        free(file_content);
         return ERROR();
     }
     fprintf(cmd_file, "%s", command_str);
     fclose(cmd_file);
     printf("Pending command generated: %s\n", random_str);
-    printf("Please preview the %d lines to be replaced:\n", content_line_count);
+    printf("Please preview the %d lines to be replaced:\n", searching_line_count);
 
-    if (content_line_count <= 20) {
+    if (searching_line_count <= 20) {
         // 全部打印，无省略
-        for (int i = 1; i <= content_line_count; i++) {
-            printf("L%d | %s\n", i, file_lines[i - 1]);
+        for (int i = 0; i < searching_line_count; i++) {
+            int line_number = args.startLine + i;  // 计算实际行号
+            printf("L%d | %s\n", line_number, file_lines[line_number-1]);
         }
     } else {
         // 打印前10行
-        for (int i = 1; i <= 10; i++) {
-            printf("L%d | %s\n", i, file_lines[i - 1]);
+        for (int i = 0; i < 10; i++) {
+            int line_number = args.startLine + i;
+            printf("L%d | %s\n", line_number, file_lines[line_number-1]);
         }
 
         // 打印省略提示
-        int omitted = content_line_count - 20;
-        printf("... %d more lines\n", omitted);
+        int omitted = searching_line_count - 20;
+        printf("... %d more lines omitted ...\n", omitted);
 
         // 打印后10行
-        for (int i = content_line_count - 9; i <= content_line_count; i++) {
-            printf("L%d | %s\n", i, file_lines[i - 1]);
+        int start_of_last_10 = searching_line_count - 10;
+        for (int i = start_of_last_10; i < searching_line_count; i++) {
+            int line_number = args.startLine + i;
+            printf("L%d | %s\n", line_number, file_lines[line_number-1]);
         }
     }
 
@@ -669,8 +675,8 @@ int execute_rewrite(cJSON* args_json, const char* title) {
 
     free(command_str);
     cJSON_Delete(root);
-    free_string_array(file_lines, content_line_count);
-    free(content);
+    free_string_array(file_lines, file_line_count);
+    free(file_content);
     return 0;
 }
 // 文件替换方法：将文件中的指定文本替换为新文本
@@ -1334,17 +1340,29 @@ int replace_line_by_line_v2(const char* file_path, char* file_lines[], int file_
 
     // 写入开始行之前的内容
     for (int i = 0; i < found_start_index; i++) {
-        fprintf(file, "%s\n", file_lines[i]);
+        fprintf(file, "%s", file_lines[i]);
+        // 只有不是最后一行才添加换行符
+        if (i < found_start_index - 1 || found_start_index < file_line_count) {
+            fprintf(file, "\n");
+        }
     }
 
     // 写入插入内容
     for (int i = 0; i < insert_count; i++) {
-        fprintf(file, "%s\n", insert_lines[i]);
+        fprintf(file, "%s", insert_lines[i]);
+        // 如果不是插入内容的最后一行或者是文件末尾，则添加换行符
+        if (i < insert_count - 1 || found_start_index + search_count < file_line_count) {
+            fprintf(file, "\n");
+        }
     }
 
     // 写入剩余内容
     for (int i = found_start_index + search_count; i < file_line_count; i++) {
-        fprintf(file, "%s\n", file_lines[i]);
+        fprintf(file, "%s", file_lines[i]);
+        // 只有不是最后一行才添加换行符
+        if (i < file_line_count - 1) {
+            fprintf(file, "\n");
+        }
     }
 
     fclose(file);

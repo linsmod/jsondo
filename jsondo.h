@@ -29,7 +29,7 @@ int is_special_extension(const char* ext);
 int is_ends_with(const char* str, const char* suffix);
 int is_starts_with(const char* str, const char* prefix);
 int replace_by_content(const char* file_path, const char* old_str, 
-    int start_line_no, const char* new_str, int backward_scan_limit,bool no_adjust);
+    int start_line_no, const char* new_str, int backward_scan_limit, bool skip_occurrence_check);
 int eval_command(const char* json_content, const char* command_file);
 
 #endif // JSONDO_H
