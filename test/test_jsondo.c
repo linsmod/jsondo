@@ -223,11 +223,11 @@ void test_replace_by_content() {
     // 测试1: 简单替换
     {
         create_test_file("test_data/simple.txt", "Hello World\n");
-        int result = replace_by_content("test_data/simple.txt", "Hello", 1, "Hi", 10,0);
+        int result = replace_by_content("test_data/simple.txt", "Hello World\n", 1, "Hi World\n", 10, false);
         ASSERT_NUM_EQ(0, result);
 
         char* content = read_file("test_data/simple.txt");
-        ASSERT_STR_CONTAINS(content, "Hi");
+        ASSERT_STR_CONTAINS(content, "Hi World");
         free(content);
     }
 
@@ -235,10 +235,10 @@ void test_replace_by_content() {
     {
         create_test_file("test_data/multiline.txt", "line1\nline2\nline3\n");
         int result = replace_by_content("test_data/multiline.txt",
-                                        "line2\nline3",
+                                        "line2\nline3\n",
                                         2,
-                                        "new_line2\nnew_line3",
-                                        10,0);
+                                        "new_line2\nnew_line3\n",
+                                        10, false);
         ASSERT_NUM_EQ(0, result);
 
         char* content = read_file("test_data/multiline.txt");
@@ -250,14 +250,14 @@ void test_replace_by_content() {
     // 测试3: 替换不存在的文本
     {
         create_test_file("test_data/notexist.txt", "Hello World\n");
-        int result = replace_by_content("test_data/notexist.txt", "Goodbye", 1, "Hi", 10,0);
+        int result = replace_by_content("test_data/notexist.txt", "Goodbye\n", 1, "Hi\n", 10, false);
         ASSERT_NEQ(0, result);  // 应该失败
     }
 
     // 测试4: 多个匹配项（应该失败）
     {
         create_test_file("test_data/multiple.txt", "test\ntest\n");
-        int result = replace_by_content("test_data/multiple.txt", "test", 1, "new", 10,0);
+        int result = replace_by_content("test_data/multiple.txt", "test\n", 1, "new\n", 10, false);
         ASSERT_NEQ(0, result);  // 应该失败，因为有多个匹配项
     }
 
@@ -404,7 +404,7 @@ void test_backup_functionality() {
     create_test_file("test_data/backup_test.txt", "original content\n");
 
     // 执行替换操作
-    int result = replace_by_content("test_data/backup_test.txt", "original", 1, "modified", 10,0);
+    int result = replace_by_content("test_data/backup_test.txt", "original content\n", 1, "modified content\n", 10,0);
     ASSERT_NUM_EQ(0, result);
 
     // 检查备份文件是否存在
@@ -431,7 +431,7 @@ void test_backward_scan() {
     create_test_file("test_data/backward.txt", content);
 
     // 使用 backward_scan_limit 找到 startLine 之前的内容
-    int result = replace_by_content("test_data/backward.txt", "line2", 4, "new_line2", 5,0);
+    int result = replace_by_content("test_data/backward.txt", "line2\n", 4, "new_line2\n", 5, false);
     ASSERT_NUM_EQ(0, result);
 
     char* modified = read_file("test_data/backward.txt");

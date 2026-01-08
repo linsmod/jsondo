@@ -693,6 +693,14 @@ int replace_by_content(const char* file_path, const char* old_str, int start_lin
         return ERROR();
     }
 
+    // 备份原文件内容到 .jsondo/jsondo.lastbackup
+    char backup_path[MAX_PATH_LEN];
+    snprintf(backup_path, sizeof(backup_path), ".jsondo/jsondo.lastbackup");
+    int backup_result = write_file(backup_path, content);
+    if (backup_result != 0) {
+        printf("  Warning: Failed to create backup file\n");
+    }
+
     // 规范化换行符为\n
     char* normalized_content = str_replace_all(content, "\r\n", "\n");
     char* normalized_old_str = str_replace_all(old_str, "\r\n", "\n");

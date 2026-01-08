@@ -10,6 +10,7 @@ provider:
 
 ## 规则概述
 所有先前约定的replace_in_file操作必须通过 `jsondo` 工具执行，禁止直接使用 `replace_in_file` 工具。
+例外：如果你正在处理jsondo项目本身，请使用 `replace_in_file` 工具以免造成自举混淆。
 
 ## 执行流程
 当执行文件内容的替换操作时，必须按以下顺序

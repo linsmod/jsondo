@@ -81,11 +81,14 @@ static int tests_failed = 0;
     do { \
         printf("Running: %s\n", #test_func); \
         int _saved_run = tests_run; \
+        int _saved_passed = tests_passed; \
+        int _saved_failed = tests_failed; \
         test_func(); \
+        int _current_run = tests_run - _saved_run; \
+        int _current_passed = tests_passed - _saved_passed; \
+        int _current_failed = tests_failed - _saved_failed; \
         printf("  Result: %d assertions, %d passed, %d failed\n\n", \
-               tests_run - _saved_run, \
-               tests_passed - (tests_passed - (tests_run - _saved_run)), \
-               tests_failed - (tests_failed - (tests_failed - (tests_run - _saved_run)))); \
+               _current_run, _current_passed, _current_failed); \
     } while(0)
 
 #define START_TEST_SUITE(name) \
