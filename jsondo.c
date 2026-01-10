@@ -74,7 +74,7 @@ int eval_command(const char* json_content, const char* command_file);
 int execute_replace_by_content(cJSON* args_json);
 int execute_rewrite(cJSON* args_json, const char* title);
 int execute_read_file(cJSON* args_json);
-int replace_by_content(const char* file_path, const char* old_str, int start_line_no, const char* new_str,
+int replace_by_lines(const char* file_path, const char* old_str, int start_line_no, const char* new_str,
                       int backward_scan_limit,bool skip_occurrence_check);
 void delete_command_file(const char* command_file, int command_count);
 int copy_file(const char* src_path, const char* dst_path);
@@ -104,7 +104,7 @@ unsigned int hash_trimmed_string(const char* str);
 int replace_line_by_line_v2(const char* file_path, char* file_lines[], int line_count,
                            int start_line_no, char* search_lines[], int search_count,
                            char* insert_lines[], int insert_count,
-                           int backward_scan_limit,bool skip_occurrence_check,unsigned int (*hash_func)(const char*));
+                           bool skip_occurrence_check,unsigned int (*hash_func)(const char*));
 
 // 主函数
 static bool hash_after_trim = 0;
@@ -122,7 +122,7 @@ ProgramOptions parse_options(int argc, char* argv[]) {
     ProgramOptions options = {0};
     
     for (int i = 1; i < argc; i++) {
-        if (strcmp(argv[i], "-t") == 0 || strcmp(argv[i], "--trimmed") == 0) {
+        if (strcmp(argv[i], "-t") == 0 || strcmp(argv[i], "--trim") == 0) {
             options.use_trimmed_hash = true;
         } 
         else if (strcmp(argv[i], "-p") == 0 || strcmp(argv[i], "--plain") == 0) {
@@ -244,8 +244,8 @@ int main(int argc, char* argv[]) {
 void print_help() {
     printf("Usage: jsondo [options] -f <file> [file2...] OR jsondo [options] -c <json>\n");
     printf("\nOptions:\n");
-    printf("  -t, --trimmed    Use trimmed text hash when jsondo compare lines (ignore whitespace)\n");
-    printf("  -p, --plain      Use plain text hash when jsondo compare lines (default)\n");
+    printf("  -t, --trim    Use trim text hash when jsondo compare each line (ignore whitespace)\n");
+    printf("  -p, --plain      Use plain text hash when jsondo compare each line (default)\n");
     printf("  -h, --help       Show this help\n");
     printf("\nCommands:\n");
     printf("  -f <file>        Execute commands from JSON file(s)\n");
@@ -261,7 +261,7 @@ void print_help() {
 int eval_command(const char* json_content, const char* command_file) {
     cJSON* root = cJSON_Parse(json_content);
     if (root == NULL) {
-        printf("Invalid JSON format\n");
+        printf("Invalid JSON format, cJSON_Parse() decode failed.\n");
         return ERROR();
     }
     
@@ -316,7 +316,7 @@ int eval_command(const char* json_content, const char* command_file) {
             lower_tool_name[j] = tolower(command_name[j]);
         }
 
-        if (strcmp(lower_tool_name, "replace_by_content") == 0) {
+        if (strcmp(lower_tool_name, "replace_by_lines") == 0) {
             if (title != NULL && strlen(title) > 0) {
                 printf("  Executing: `%s`\n", title);
             }
@@ -441,23 +441,23 @@ int execute_replace_by_content(cJSON* args_json) {
         args.backward_scan_limit = backward_item->valueint;
     }
 
-    args.skip_occurrence_check = 0;
+    args.skip_occurrence_check = 1;
     cJSON* skip_occurrence_check_item = cJSON_GetObjectItem(args_json, "skip_occurrence_check");
     if (skip_occurrence_check_item != NULL) {
         if(cJSON_IsNumber(skip_occurrence_check_item))
             args.skip_occurrence_check = skip_occurrence_check_item->valueint==1?true:false;
         else if(cJSON_IsString(skip_occurrence_check_item)){
-            if(strcmp(skip_occurrence_check_item->valuestring,"true")==0)
-                args.skip_occurrence_check = 1;
-            if(strcmp(skip_occurrence_check_item->valuestring,"1")==0)
-                args.skip_occurrence_check = 1;
+            if(strcmp(skip_occurrence_check_item->valuestring,"false")==0)
+                args.skip_occurrence_check = 0;
+            if(strcmp(skip_occurrence_check_item->valuestring,"0")==0)
+                args.skip_occurrence_check = 0;
         }
-        if(cJSON_IsBool(skip_occurrence_check_item) && cJSON_IsTrue(skip_occurrence_check_item)){
-            args.skip_occurrence_check = 1;
+        if(cJSON_IsBool(skip_occurrence_check_item) && cJSON_IsFalse(skip_occurrence_check_item)){
+            args.skip_occurrence_check = 0;
         }
     }
 
-    return replace_by_content(args.file, args.old_str, args.startLine, args.new_str,
+    return replace_by_lines(args.file, args.old_str, args.startLine, args.new_str,
                              args.backward_scan_limit,args.skip_occurrence_check);
 }
 
@@ -567,7 +567,7 @@ int execute_rewrite(cJSON* args_json, const char* title) {
 
     // print lines between startLine and endLine for validation
    
-    // Construct a replace_by_content args with the new_str
+    // Construct a replace_by_lines args with the new_str
     ReplaceByContentArgs replace_args = {0};
     size_t file_len = strlen(args.file);
     if (file_len >= sizeof(replace_args.file)) file_len = sizeof(replace_args.file) - 1;
@@ -617,7 +617,7 @@ int execute_rewrite(cJSON* args_json, const char* title) {
     cJSON* root = cJSON_CreateObject();
     cJSON* commands_array = cJSON_CreateArray();
     cJSON* command_obj = cJSON_CreateObject();
-    cJSON_AddStringToObject(command_obj, "call", "replace_by_content");
+    cJSON_AddStringToObject(command_obj, "call", "replace_by_lines");
     // add title to command level if provided
     if (title != NULL && strlen(title) > 0) {
         cJSON_AddStringToObject(command_obj, "title", title);
@@ -680,7 +680,7 @@ int execute_rewrite(cJSON* args_json, const char* title) {
     return 0;
 }
 // 文件替换方法：将文件中的指定文本替换为新文本
-int replace_by_content(const char* file_path, const char* old_str, int start_line_no, const char* new_str,
+int replace_by_lines(const char* file_path, const char* old_str, int start_line_no, const char* new_str,
                       int backward_scan_limit, bool skip_occurrence_check) {
     if (!file_exists(file_path)) {
         printf("  File not found: %s\n", file_path);
@@ -717,13 +717,16 @@ int replace_by_content(const char* file_path, const char* old_str, int start_lin
     int result = replace_line_by_line_v2(file_path, file_lines, content_line_count,
                                      start_line_no, search_lines, search_count,
                                      insert_lines, insert_count,
-                                     backward_scan_limit, skip_occurrence_check, hash_string);
-    if(result==ERROR_PATTERN_NOT_FOUND && hash_after_trim) {
-        printf("Adjusted hash function and retrying...\n");
+                                     skip_occurrence_check, hash_after_trim?hash_trimmed_string: hash_string);
+    if(result==ERROR_PATTERN_NOT_FOUND && backward_scan_limit>0) {
+        start_line_no-=backward_scan_limit;
+        if(start_line_no<1)
+            start_line_no=1;
+        printf("Backward scan retrying from L%d...\n", start_line_no);
         result = replace_line_by_line_v2(file_path, file_lines, content_line_count,
                                      start_line_no, search_lines, search_count,
                                      insert_lines, insert_count,
-                                     backward_scan_limit, skip_occurrence_check, hash_trimmed_string);
+                                     skip_occurrence_check, hash_after_trim?hash_trimmed_string: hash_string);
     }
     
     // 释放内存
@@ -1210,7 +1213,7 @@ unsigned int hash_trimmed_string(const char* str) {
 int replace_line_by_line_v2(const char* file_path, char* file_lines[], int file_line_count,
                            int start_line_no, char* search_lines[], int search_count,
                            char* insert_lines[], int insert_count,
-                           int backward_scan_limit, bool skip_occurrence_check,
+                           bool skip_occurrence_check,
                            unsigned int (*hash_func)(const char*)) {
     // 处理负数行号
     int actual_start_line_no = start_line_no;
@@ -1254,10 +1257,6 @@ int replace_line_by_line_v2(const char* file_path, char* file_lines[], int file_
     
     // 如果有反向扫描，扩大起始范围
     int search_idx_from = search_idx_start;
-    if (backward_scan_limit > 0) {
-        search_idx_from = search_idx_start - backward_scan_limit;
-        if (search_idx_from < 0) search_idx_from = 0;
-    }
     
     // 在指定范围内搜索
     for (int i = search_idx_from; i <= file_line_count - search_count; i++) {
@@ -1274,11 +1273,6 @@ int replace_line_by_line_v2(const char* file_path, char* file_lines[], int file_
         if (matched) {
             // 检查是否在要求的起始行之后（如果是从更早开始搜索的）
             if (i >= search_idx_start) {
-                found_start_index = i;
-                break;
-            } else if (backward_scan_limit > 0 && 
-                      i >= search_idx_start - backward_scan_limit) {
-                // 在反向扫描范围内找到
                 found_start_index = i;
                 break;
             }

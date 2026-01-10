@@ -25,7 +25,7 @@
    - `is_special_extension()` - 检查是否是特殊扩展名（js/ts/tsx）
 
 4. **核心功能**
-   - `replace_by_content()` - 替换文件内容
+   - `replace_by_lines()` - 替换文件内容
    - `split_special_multiline()` - 特殊多行处理
    - `is_ends_with()` / `is_starts_with()` - 字符串匹配
 

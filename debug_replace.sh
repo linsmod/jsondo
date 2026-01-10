@@ -6,7 +6,7 @@ echo "Hello World" > test/test_data/simple.txt
 echo "Original content:"
 cat test/test_data/simple.txt
 
-echo -e "\nRunning replace_by_content command..."
+echo -e "\nRunning replace_by_lines command..."
 ./jsondo -f test_simple_replace.json
 
 echo -e "\nContent after replacement:"

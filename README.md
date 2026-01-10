@@ -130,7 +130,7 @@ jsondo -h
 
 ## 命令格式
 
-### 1. replace_by_content - 替换文件中的指定文本
+### 1. replace_by_lines - 替换文件中的指定文本
 
 用于替换文件中的特定内容，适用于函数重写、文本修改等场景。
 
@@ -138,7 +138,7 @@ jsondo -h
 {
   "commands": [
     {
-      "call": "replace_by_content",
+      "call": "replace_by_lines",
       "title": "替换文件中的旧文本",
       "args": {
         "file": "path/to/file.txt",
@@ -154,7 +154,7 @@ jsondo -h
 
 **参数说明：**
 
-- `call`（必须）：命令类型，值为 `"replace_by_content"`
+- `call`（必须）：命令类型，值为 `"replace_by_lines"`
 - `title`（可选）：命令标题，用于在控制台中区分不同命令
 - `file`（必须）：目标文件路径
 - `old_str`（必须）：要替换的旧文本内容
@@ -164,7 +164,7 @@ jsondo -h
 
 ### 2. rewrite - 按行号范围重写内容
 
-适用于需要替换大量内容时，通过指定行号范围生成替换命令。该命令会生成一个`replace_by_content`命令，需要手动确认后执行。
+适用于需要替换大量内容时，通过指定行号范围生成替换命令。该命令会生成一个`replace_by_lines`命令，需要手动确认后执行。
 
 ```json
 {
@@ -195,7 +195,7 @@ jsondo -h
 **工作流程：**
 
 1. 执行`rewrite`命令后，工具会读取指定行号范围的内容
-2. 生成一个`replace_by_content`命令文件，保存为`.jsondo/generated_`开头的随机文件名
+2. 生成一个`replace_by_lines`命令文件，保存为`.jsondo/generated_`开头的随机文件名
 3. 显示预览命令JSON，供用户确认
 4. 用户需要手动执行生成的命令文件：`jsondo -f .jsondo/generated_xxxxxx`
 
@@ -207,7 +207,7 @@ jsondo -h
 {
   "commands": [
     {
-      "call": "replace_by_content",
+      "call": "replace_by_lines",
       "title": "修改配置文件",
       "args": {
         "file": "config.json",
@@ -258,7 +258,7 @@ jsondo -f .jsondo/generated_xxxxxx
 {
   "commands": [
     {
-      "call": "replace_by_content",
+      "call": "replace_by_lines",
       "title": "修复Bug #1",
       "args": {
         "file": "src/main.js",
@@ -267,7 +267,7 @@ jsondo -f .jsondo/generated_xxxxxx
       }
     },
     {
-      "call": "replace_by_content",
+      "call": "replace_by_lines",
       "title": "修复Bug #2",
       "args": {
         "file": "src/utils.js",

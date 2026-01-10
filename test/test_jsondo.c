@@ -214,16 +214,16 @@ void test_copy_file() {
     END_TEST_SUITE();
 }
 
-// 测试 replace_by_content 函数
+// 测试 replace_by_lines 函数
 void test_replace_by_content() {
-    START_TEST_SUITE("replace_by_content");
+    START_TEST_SUITE("replace_by_lines");
 
     setup_test_env();
 
     // 测试1: 简单替换
     {
         create_test_file("test_data/simple.txt", "Hello World\n");
-        int result = replace_by_content("test_data/simple.txt", "Hello World\n", 1, "Hi World\n", 10, false);
+        int result = replace_by_lines("test_data/simple.txt", "Hello World\n", 1, "Hi World\n", 10, false);
         ASSERT_NUM_EQ(0, result);
 
         char* content = read_file("test_data/simple.txt");
@@ -234,7 +234,7 @@ void test_replace_by_content() {
     // 测试2: 多行替换
     {
         create_test_file("test_data/multiline.txt", "line1\nline2\nline3\n");
-        int result = replace_by_content("test_data/multiline.txt",
+        int result = replace_by_lines("test_data/multiline.txt",
                                         "line2\nline3\n",
                                         2,
                                         "new_line2\nnew_line3\n",
@@ -250,14 +250,14 @@ void test_replace_by_content() {
     // 测试3: 替换不存在的文本
     {
         create_test_file("test_data/notexist.txt", "Hello World\n");
-        int result = replace_by_content("test_data/notexist.txt", "Goodbye\n", 1, "Hi\n", 10, false);
+        int result = replace_by_lines("test_data/notexist.txt", "Goodbye\n", 1, "Hi\n", 10, false);
         ASSERT_NEQ(0, result);  // 应该失败
     }
 
     // 测试4: 多个匹配项（应该失败）
     {
         create_test_file("test_data/multiple.txt", "test\ntest\n");
-        int result = replace_by_content("test_data/multiple.txt", "test\n", 1, "new\n", 10, false);
+        int result = replace_by_lines("test_data/multiple.txt", "test\n", 1, "new\n", 10, false);
         ASSERT_NEQ(0, result);  // 应该失败，因为有多个匹配项
     }
 
@@ -373,8 +373,8 @@ void test_batch_commands() {
 
     // 创建批量命令文件
     char* batch_json = "{\"commands\":["
-                       "{\"call\":\"replace_by_content\",\"args\":{\"file\":\"test_data/batch1.txt\",\"old_str\":\"content1\",\"new_str\":\"new_content1\"}},"
-                       "{\"call\":\"replace_by_content\",\"args\":{\"file\":\"test_data/batch2.txt\",\"old_str\":\"content2\",\"new_str\":\"new_content2\"}}"
+                       "{\"call\":\"replace_by_lines\",\"args\":{\"file\":\"test_data/batch1.txt\",\"old_str\":\"content1\",\"new_str\":\"new_content1\"}},"
+                       "{\"call\":\"replace_by_lines\",\"args\":{\"file\":\"test_data/batch2.txt\",\"old_str\":\"content2\",\"new_str\":\"new_content2\"}}"
                        "]}";
 
     write_file("test_data/batch.json", batch_json);
@@ -404,7 +404,7 @@ void test_backup_functionality() {
     create_test_file("test_data/backup_test.txt", "original content\n");
 
     // 执行替换操作
-    int result = replace_by_content("test_data/backup_test.txt", "original content\n", 1, "modified content\n", 10,0);
+    int result = replace_by_lines("test_data/backup_test.txt", "original content\n", 1, "modified content\n", 10,0);
     ASSERT_NUM_EQ(0, result);
 
     // 检查备份文件是否存在
@@ -431,7 +431,7 @@ void test_backward_scan() {
     create_test_file("test_data/backward.txt", content);
 
     // 使用 backward_scan_limit 找到 startLine 之前的内容
-    int result = replace_by_content("test_data/backward.txt", "line2\n", 4, "new_line2\n", 5, false);
+    int result = replace_by_lines("test_data/backward.txt", "line2\n", 4, "new_line2\n", 5, false);
     ASSERT_NUM_EQ(0, result);
 
     char* modified = read_file("test_data/backward.txt");
@@ -465,7 +465,7 @@ void test_error_handling() {
 
     // 测试缺少必需参数
     {
-        char* json_content = "{\"commands\":[{\"call\":\"replace_by_content\",\"args\":{}}]}";
+        char* json_content = "{\"commands\":[{\"call\":\"replace_by_lines\",\"args\":{}}]}";
         int result = eval_command(json_content, "test_error3.json");
         ASSERT_NEQ(0, result);
     }
